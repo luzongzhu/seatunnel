@@ -156,7 +156,7 @@ public class IcebergTypeMapper {
             case TIME:
                 return Types.TimeType.get();
             case TIMESTAMP:
-                return Types.TimestampType.withZone();
+                return Types.TimestampType.withoutZone();
             case STRING:
             default:
                 return Types.StringType.get();

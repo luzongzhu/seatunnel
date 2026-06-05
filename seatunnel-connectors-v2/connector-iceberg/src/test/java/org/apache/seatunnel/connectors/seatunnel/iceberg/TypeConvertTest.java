@@ -17,6 +17,7 @@
 
 package org.apache.seatunnel.connectors.seatunnel.iceberg;
 
+import org.apache.seatunnel.api.table.type.LocalTimeType;
 import org.apache.seatunnel.common.exception.SeaTunnelRuntimeException;
 import org.apache.seatunnel.connectors.seatunnel.iceberg.data.IcebergTypeMapper;
 
@@ -26,6 +27,15 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
 public class TypeConvertTest {
+
+    @Test
+    void testSeaTunnelTimestampConvertsToIcebergTimestampWithoutZone() {
+        Types.TimestampType timestampType =
+                (Types.TimestampType)
+                        IcebergTypeMapper.toIcebergType(LocalTimeType.LOCAL_DATE_TIME_TYPE);
+
+        Assertions.assertFalse(timestampType.shouldAdjustToUTC());
+    }
 
     @Test
     void testWithUnsupportedType() {
