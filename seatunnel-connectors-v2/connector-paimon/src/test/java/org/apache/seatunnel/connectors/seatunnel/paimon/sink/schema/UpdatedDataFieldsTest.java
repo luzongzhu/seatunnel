@@ -50,13 +50,16 @@ public class UpdatedDataFieldsTest {
     }
 
     @Test
-    public void testCanConvertTimestampToLocalZonedTimestamp() {
+    public void testCannotAlterTimestampZoneSemantics() {
         TimestampType timestampType = new TimestampType(true, 6);
         LocalZonedTimestampType localZonedTimestampType = new LocalZonedTimestampType(true, 6);
 
         Assertions.assertEquals(
-                UpdatedDataFields.ConvertAction.CONVERT,
+                UpdatedDataFields.ConvertAction.EXCEPTION,
                 UpdatedDataFields.canConvert(timestampType, localZonedTimestampType));
+        Assertions.assertEquals(
+                UpdatedDataFields.ConvertAction.EXCEPTION,
+                UpdatedDataFields.canConvert(localZonedTimestampType, timestampType));
     }
 
     @Test
