@@ -48,6 +48,7 @@ import org.apache.paimon.data.serializer.InternalRowSerializer;
 import org.apache.paimon.schema.TableSchema;
 import org.apache.paimon.types.DataField;
 import org.apache.paimon.types.DataType;
+import org.apache.paimon.types.DataTypeRoot;
 import org.apache.paimon.types.DataTypes;
 import org.apache.paimon.types.RowType;
 import org.apache.paimon.types.TimestampType;
@@ -303,7 +304,8 @@ public class RowConverter {
                                     .filter(dataField -> dataField.name().equals(fieldName))
                                     .findFirst();
                     if (precisionOptional.isPresent()) {
-                        precision = ((TimestampType) precisionOptional.get().type()).getPrecision();
+                        precision =
+                                RowTypeConverter.timestampPrecision(precisionOptional.get().type());
                     }
                     Timestamp timestamp = rowData.getTimestamp(i, precision);
                     objects[i] = timestamp.toLocalDateTime();
@@ -440,7 +442,7 @@ public class RowConverter {
                     break;
                 case TIMESTAMP:
                     DataField dataField = SchemaUtil.getDataField(sinkTotalFields, fieldName);
-                    int precision = ((TimestampType) dataField.type()).getPrecision();
+                    int precision = RowTypeConverter.timestampPrecision(dataField.type());
                     LocalDateTime datetime = (LocalDateTime) fieldValue;
                     binaryWriter.writeTimestamp(
                             i, Timestamp.fromLocalDateTime(datetime), precision);
@@ -508,7 +510,7 @@ public class RowConverter {
                 RowTypeConverter.reconvert(sourceFieldName, seaTunnelRowType.getFieldType(i));
         DataField exceptDataField = new DataField(i, sourceFieldName, exceptDataType);
         DataType sinkDataType = sinkDataField.type();
-        if (!exceptDataType.getTypeRoot().equals(sinkDataType.getTypeRoot())
+        if (!isCompatibleDataType(exceptDataType, sinkDataType)
                 || !StringUtils.equals(sourceFieldName, sinkDataField.name())) {
             throw CommonError.writeRowErrorWithSchemaIncompatibleSchema(
                     PaimonBaseOptions.CONNECTOR_IDENTITY,
@@ -544,5 +546,13 @@ public class RowConverter {
                         PaimonConnectorErrorCode.DECIMAL_PRECISION_INCOMPATIBLE, message);
             }
         }
+    }
+
+    private static boolean isCompatibleDataType(DataType sourceDataType, DataType sinkDataType) {
+        if (sourceDataType.getTypeRoot().equals(sinkDataType.getTypeRoot())) {
+            return true;
+        }
+        return sourceDataType.getTypeRoot().equals(DataTypeRoot.TIMESTAMP_WITHOUT_TIME_ZONE)
+                && sinkDataType.getTypeRoot().equals(DataTypeRoot.TIMESTAMP_WITH_LOCAL_TIME_ZONE);
     }
 }

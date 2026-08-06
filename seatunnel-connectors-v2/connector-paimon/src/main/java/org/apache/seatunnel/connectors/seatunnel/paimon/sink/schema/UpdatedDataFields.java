@@ -41,7 +41,9 @@ public class UpdatedDataFields {
     private static final List<DataTypeRoot> DECIMAL_TYPES = Arrays.asList(DataTypeRoot.DECIMAL);
 
     private static final List<DataTypeRoot> TIMESTAMP_TYPES =
-            Arrays.asList(DataTypeRoot.TIMESTAMP_WITHOUT_TIME_ZONE);
+            Arrays.asList(
+                    DataTypeRoot.TIMESTAMP_WITHOUT_TIME_ZONE,
+                    DataTypeRoot.TIMESTAMP_WITH_LOCAL_TIME_ZONE);
 
     private static final List<DataTypeRoot> TIME_TYPES =
             Arrays.asList(DataTypeRoot.TIME_WITHOUT_TIME_ZONE);

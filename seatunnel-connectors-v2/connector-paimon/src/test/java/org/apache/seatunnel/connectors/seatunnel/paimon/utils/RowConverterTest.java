@@ -367,4 +367,37 @@ public class RowConverterTest {
                     }
                 });
     }
+
+    @Test
+    public void timestampCanWriteToPaimonLocalZonedTimestamp() {
+        LocalDateTime importTime = LocalDateTime.of(2026, 8, 7, 1, 47, 10);
+        SeaTunnelRowType sourceType =
+                new SeaTunnelRowType(
+                        new String[] {"fdop_import_time"},
+                        new SeaTunnelDataType<?>[] {LocalTimeType.LOCAL_DATE_TIME_TYPE});
+        SeaTunnelRow row = new SeaTunnelRow(new Object[] {importTime});
+        RowType sinkRowType =
+                RowType.of(
+                        new DataType[] {DataTypes.TIMESTAMP_WITH_LOCAL_TIME_ZONE(6)},
+                        new String[] {"fdop_import_time"});
+        TableSchema sinkSchema =
+                new TableSchema(
+                        0,
+                        TableSchema.newFields(sinkRowType),
+                        1,
+                        Collections.emptyList(),
+                        Collections.emptyList(),
+                        Collections.emptyMap(),
+                        "");
+
+        InternalRow converted = RowConverter.reconvert(row, sourceType, sinkSchema);
+
+        Assertions.assertEquals(
+                Timestamp.fromLocalDateTime(importTime), converted.getTimestamp(0, 6));
+        Assertions.assertEquals(
+                DataTypes.TIMESTAMP_WITH_LOCAL_TIME_ZONE(6),
+                RowTypeConverter.reconvert(sourceType, sinkSchema).getTypeAt(0));
+        Assertions.assertEquals(
+                importTime, RowConverter.convert(converted, sourceType, sinkSchema).getField(0));
+    }
 }
