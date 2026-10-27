@@ -200,6 +200,12 @@ public class OracleSnapshotSplitReadTask
         long exportStart = clock.currentTimeInMillis();
         LOG.info("Exporting data from split '{}' of table {}", snapshotSplit.splitId(), table.id());
 
+        // 前一分片收尾及日志回填会切回根容器，每次快照查询前都需要恢复目标 PDB。
+        if (connectorConfig.getPdbName() != null) {
+            jdbcConnection.setSessionToPdb(connectorConfig.getPdbName());
+            LOG.info("Switched to PDB '{}' for table {}", connectorConfig.getPdbName(), table.id());
+        }
+
         final String selectSql =
                 OracleUtils.buildSplitScanQuery(
                         snapshotSplit.getTableId(),
