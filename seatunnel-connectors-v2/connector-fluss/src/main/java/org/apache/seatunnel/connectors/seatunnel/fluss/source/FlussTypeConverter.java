@@ -24,16 +24,16 @@ import org.apache.seatunnel.api.table.type.SeaTunnelDataType;
 import org.apache.seatunnel.common.exception.CommonError;
 import org.apache.seatunnel.connectors.seatunnel.fluss.config.FlussBaseOptions;
 
-import com.alibaba.fluss.row.BinaryString;
-import com.alibaba.fluss.row.Decimal;
-import com.alibaba.fluss.row.TimestampLtz;
-import com.alibaba.fluss.row.TimestampNtz;
-import com.alibaba.fluss.types.BinaryType;
-import com.alibaba.fluss.types.CharType;
-import com.alibaba.fluss.types.DataType;
-import com.alibaba.fluss.types.LocalZonedTimestampType;
-import com.alibaba.fluss.types.TimeType;
-import com.alibaba.fluss.types.TimestampType;
+import org.apache.fluss.row.BinaryString;
+import org.apache.fluss.row.Decimal;
+import org.apache.fluss.row.TimestampLtz;
+import org.apache.fluss.row.TimestampNtz;
+import org.apache.fluss.types.BinaryType;
+import org.apache.fluss.types.CharType;
+import org.apache.fluss.types.DataType;
+import org.apache.fluss.types.LocalZonedTimestampType;
+import org.apache.fluss.types.TimeType;
+import org.apache.fluss.types.TimestampType;
 
 import java.time.LocalDate;
 import java.time.LocalTime;
@@ -67,8 +67,8 @@ public final class FlussTypeConverter {
             case BYTES:
                 return PrimitiveByteArrayType.INSTANCE;
             case DECIMAL:
-                com.alibaba.fluss.types.DecimalType decimalType =
-                        (com.alibaba.fluss.types.DecimalType) dataType;
+                org.apache.fluss.types.DecimalType decimalType =
+                        (org.apache.fluss.types.DecimalType) dataType;
                 return new DecimalType(decimalType.getPrecision(), decimalType.getScale());
             case DATE:
                 return LocalTimeType.LOCAL_DATE_TYPE;
@@ -93,7 +93,7 @@ public final class FlussTypeConverter {
             case BINARY:
                 return (long) ((BinaryType) dataType).getLength();
             case DECIMAL:
-                return (long) ((com.alibaba.fluss.types.DecimalType) dataType).getPrecision();
+                return (long) ((org.apache.fluss.types.DecimalType) dataType).getPrecision();
             default:
                 return null;
         }
@@ -102,7 +102,7 @@ public final class FlussTypeConverter {
     public static Integer columnScale(DataType dataType) {
         switch (dataType.getTypeRoot()) {
             case DECIMAL:
-                return ((com.alibaba.fluss.types.DecimalType) dataType).getScale();
+                return ((org.apache.fluss.types.DecimalType) dataType).getScale();
             case TIME_WITHOUT_TIME_ZONE:
                 return ((TimeType) dataType).getPrecision();
             case TIMESTAMP_WITHOUT_TIME_ZONE:

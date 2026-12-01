@@ -21,8 +21,9 @@ import org.apache.seatunnel.api.table.catalog.TablePath;
 import org.apache.seatunnel.common.utils.HashUtils;
 import org.apache.seatunnel.connectors.seatunnel.fluss.config.StartMode;
 
-import com.alibaba.fluss.client.table.scanner.log.LogScanner;
-import com.alibaba.fluss.metadata.TableInfo;
+import org.apache.fluss.client.table.scanner.log.LogScanner;
+import org.apache.fluss.metadata.TableInfo;
+
 import lombok.extern.slf4j.Slf4j;
 
 import java.io.IOException;

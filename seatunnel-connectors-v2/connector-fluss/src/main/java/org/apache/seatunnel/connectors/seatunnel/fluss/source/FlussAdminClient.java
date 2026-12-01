@@ -19,17 +19,21 @@ package org.apache.seatunnel.connectors.seatunnel.fluss.source;
 import org.apache.seatunnel.api.table.catalog.TablePath;
 import org.apache.seatunnel.common.utils.TemporaryClassLoaderContext;
 
-import com.alibaba.fluss.client.Connection;
-import com.alibaba.fluss.client.ConnectionFactory;
-import com.alibaba.fluss.client.admin.Admin;
-import com.alibaba.fluss.client.admin.OffsetSpec;
-import com.alibaba.fluss.config.Configuration;
-import com.alibaba.fluss.metadata.TableInfo;
+import org.apache.fluss.client.Connection;
+import org.apache.fluss.client.ConnectionFactory;
+import org.apache.fluss.client.admin.Admin;
+import org.apache.fluss.client.admin.OffsetSpec;
+import org.apache.fluss.config.ConfigOptions;
+import org.apache.fluss.config.Configuration;
+import org.apache.fluss.metadata.TableInfo;
+
 import lombok.extern.slf4j.Slf4j;
 
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 
 @Slf4j
 class FlussAdminClient implements AutoCloseable {
@@ -37,9 +41,11 @@ class FlussAdminClient implements AutoCloseable {
     private final Connection connection;
     private final Admin admin;
     private final String description;
+    private final Duration timeout;
 
     FlussAdminClient(Configuration flussConfig, String description) {
         this.description = description;
+        this.timeout = flussConfig.get(ConfigOptions.CLIENT_REQUEST_TIMEOUT);
         Connection conn = createConnection(flussConfig);
         try {
             this.admin = conn.getAdmin();
@@ -75,7 +81,8 @@ class FlussAdminClient implements AutoCloseable {
 
     TableInfo getTableInfo(TablePath tablePath) {
         try {
-            return admin.getTableInfo(toFlussTablePath(tablePath)).get();
+            return admin.getTableInfo(toFlussTablePath(tablePath))
+                    .get(timeout.toMillis(), TimeUnit.MILLISECONDS);
         } catch (Exception e) {
             throw wrap(
                     String.format(
@@ -116,7 +123,7 @@ class FlussAdminClient implements AutoCloseable {
             TablePath tablePath,
             List<Integer> buckets) {
         try {
-            return future.get();
+            return future.get(timeout.toMillis(), TimeUnit.MILLISECONDS);
         } catch (Exception e) {
             throw wrap(
                     String.format(
@@ -145,8 +152,8 @@ class FlussAdminClient implements AutoCloseable {
         return new IllegalStateException(message, e);
     }
 
-    private static com.alibaba.fluss.metadata.TablePath toFlussTablePath(TablePath tablePath) {
-        return com.alibaba.fluss.metadata.TablePath.of(
+    private static org.apache.fluss.metadata.TablePath toFlussTablePath(TablePath tablePath) {
+        return org.apache.fluss.metadata.TablePath.of(
                 tablePath.getDatabaseName(), tablePath.getTableName());
     }
 
@@ -166,7 +173,7 @@ class FlussAdminClient implements AutoCloseable {
                 log.warn("Failed to close Fluss admin for {}", description, e);
             }
             try {
-                connection.close();
+                connection.close(timeout);
             } catch (Exception e) {
                 log.warn("Failed to close Fluss connection for {}", description, e);
             }

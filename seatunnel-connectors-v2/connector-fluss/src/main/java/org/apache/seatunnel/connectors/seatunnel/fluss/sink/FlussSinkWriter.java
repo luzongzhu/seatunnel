@@ -27,26 +27,31 @@ import org.apache.seatunnel.api.table.type.SeaTunnelDataType;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.api.table.type.SeaTunnelRowType;
 import org.apache.seatunnel.common.exception.CommonError;
+import org.apache.seatunnel.common.utils.TemporaryClassLoaderContext;
 import org.apache.seatunnel.connectors.seatunnel.common.sink.AbstractSinkWriter;
 import org.apache.seatunnel.connectors.seatunnel.fluss.config.FlussSinkOptions;
 
-import com.alibaba.fluss.client.Connection;
-import com.alibaba.fluss.client.ConnectionFactory;
-import com.alibaba.fluss.client.table.Table;
-import com.alibaba.fluss.client.table.writer.AppendWriter;
-import com.alibaba.fluss.client.table.writer.TableWriter;
-import com.alibaba.fluss.client.table.writer.UpsertWriter;
-import com.alibaba.fluss.config.Configuration;
-import com.alibaba.fluss.metadata.TablePath;
-import com.alibaba.fluss.row.BinaryString;
-import com.alibaba.fluss.row.Decimal;
-import com.alibaba.fluss.row.GenericRow;
-import com.alibaba.fluss.row.TimestampLtz;
-import com.alibaba.fluss.row.TimestampNtz;
+import org.apache.fluss.client.Connection;
+import org.apache.fluss.client.ConnectionFactory;
+import org.apache.fluss.client.admin.Admin;
+import org.apache.fluss.client.table.Table;
+import org.apache.fluss.client.table.writer.AppendWriter;
+import org.apache.fluss.client.table.writer.TableWriter;
+import org.apache.fluss.client.table.writer.UpsertWriter;
+import org.apache.fluss.config.ConfigOptions;
+import org.apache.fluss.config.Configuration;
+import org.apache.fluss.metadata.TablePath;
+import org.apache.fluss.row.BinaryString;
+import org.apache.fluss.row.Decimal;
+import org.apache.fluss.row.GenericRow;
+import org.apache.fluss.row.TimestampLtz;
+import org.apache.fluss.row.TimestampNtz;
+
 import lombok.extern.slf4j.Slf4j;
 
 import java.io.IOException;
 import java.math.BigDecimal;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -54,6 +59,8 @@ import java.time.LocalTime;
 import java.time.OffsetDateTime;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicReference;
 
 @Slf4j
 public class FlussSinkWriter extends AbstractSinkWriter<SeaTunnelRow, Void>
@@ -62,6 +69,10 @@ public class FlussSinkWriter extends AbstractSinkWriter<SeaTunnelRow, Void>
     private Connection connection;
     private TableWriter writer;
     private Table table;
+    private Admin admin;
+    private final AtomicReference<Throwable> asynchronousFailure = new AtomicReference<>();
+    private final Duration closeTimeout;
+    private boolean closed;
     private String dbName;
     private String tableName;
     private final SeaTunnelRowType seaTunnelRowType;
@@ -75,9 +86,12 @@ public class FlussSinkWriter extends AbstractSinkWriter<SeaTunnelRow, Void>
         Optional<Map<String, String>> clientConfig =
                 pluginConfig.getOptional(FlussSinkOptions.CLIENT_CONFIG);
         clientConfig.ifPresent(cfg -> cfg.forEach(flussConfig::setString));
+        closeTimeout = flussConfig.get(ConfigOptions.CLIENT_REQUEST_TIMEOUT);
         log.info("Connect to Fluss with bootstrap.servers: {}", bootstrapServers);
-        try {
+        try (TemporaryClassLoaderContext ignored =
+                TemporaryClassLoaderContext.of(getClass().getClassLoader())) {
             connection = ConnectionFactory.createConnection(flussConfig);
+            admin = connection.getAdmin();
             log.info("Connect to Fluss success");
             dbName =
                     pluginConfig
@@ -107,6 +121,8 @@ public class FlussSinkWriter extends AbstractSinkWriter<SeaTunnelRow, Void>
 
     @Override
     public void write(SeaTunnelRow element) {
+        if (closed) throw new IllegalStateException("Fluss sink writer is closed");
+        checkAsyncFailure();
         RowKind rowKind = element.getRowKind();
         GenericRow genericRow = new GenericRow(element.getFields().length);
         for (int i = 0; i < element.getFields().length; i++) {
@@ -123,10 +139,10 @@ public class FlussSinkWriter extends AbstractSinkWriter<SeaTunnelRow, Void>
             switch (rowKind) {
                 case INSERT:
                 case UPDATE_AFTER:
-                    upsertWriter.upsert(genericRow);
+                    observe(upsertWriter.upsert(genericRow));
                     break;
                 case DELETE:
-                    upsertWriter.delete(genericRow);
+                    observe(upsertWriter.delete(genericRow));
                     break;
                 case UPDATE_BEFORE:
                     return;
@@ -139,7 +155,7 @@ public class FlussSinkWriter extends AbstractSinkWriter<SeaTunnelRow, Void>
             switch (rowKind) {
                 case INSERT:
                 case UPDATE_AFTER:
-                    appendWriter.append(genericRow);
+                    observe(appendWriter.append(genericRow));
                     break;
                 case DELETE:
                 case UPDATE_BEFORE:
@@ -156,13 +172,44 @@ public class FlussSinkWriter extends AbstractSinkWriter<SeaTunnelRow, Void>
 
     @Override
     public Optional<Void> prepareCommit(long checkpointId) throws IOException {
+        checkAsyncFailure();
         writer.flush();
+        checkAsyncFailure();
         return super.prepareCommit(checkpointId);
+    }
+
+    private void observe(CompletableFuture<?> result) {
+        result.whenComplete(
+                (value, failure) -> {
+                    if (failure != null) asynchronousFailure.compareAndSet(null, failure);
+                });
+        checkAsyncFailure();
+    }
+
+    private void checkAsyncFailure() {
+        Throwable failure = asynchronousFailure.get();
+        if (failure != null)
+            throw new IllegalStateException(
+                    "Fluss asynchronous write failed for " + tableName, failure);
     }
 
     @Override
     public void close() {
-        Exception closeError = closeResources();
+        if (closed) return;
+        closed = true;
+        Exception closeError;
+        try (TemporaryClassLoaderContext ignored =
+                TemporaryClassLoaderContext.of(getClass().getClassLoader())) {
+            closeError = closeResources();
+        }
+        Throwable writeError = asynchronousFailure.get();
+        if (writeError != null) {
+            if (closeError == null)
+                closeError =
+                        new IllegalStateException(
+                                "Fluss asynchronous write failed for " + tableName, writeError);
+            else if (closeError != writeError) closeError.addSuppressed(writeError);
+        }
         if (closeError != null) {
             throw CommonError.closeFailed(FlussSinkOptions.CONNECTOR_IDENTITY, closeError);
         }
@@ -184,10 +231,17 @@ public class FlussSinkWriter extends AbstractSinkWriter<SeaTunnelRow, Void>
             firstError = e;
         }
 
+        try {
+            if (admin != null) admin.close();
+        } catch (Exception e) {
+            if (firstError == null) firstError = e;
+            else if (firstError != e) firstError.addSuppressed(e);
+        }
+
         log.info("Close Fluss connection.");
         try {
             if (connection != null) {
-                connection.close();
+                connection.close(closeTimeout);
             }
         } catch (Exception e) {
             if (firstError == null) {

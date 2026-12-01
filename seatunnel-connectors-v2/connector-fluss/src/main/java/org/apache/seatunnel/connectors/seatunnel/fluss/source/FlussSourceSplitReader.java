@@ -25,17 +25,18 @@ import org.apache.seatunnel.connectors.seatunnel.common.source.reader.splitreade
 import org.apache.seatunnel.connectors.seatunnel.common.source.reader.splitreader.SplitsAddition;
 import org.apache.seatunnel.connectors.seatunnel.common.source.reader.splitreader.SplitsChange;
 
-import com.alibaba.fluss.client.table.Table;
-import com.alibaba.fluss.client.table.scanner.ScanRecord;
-import com.alibaba.fluss.client.table.scanner.log.LogScanner;
-import com.alibaba.fluss.client.table.scanner.log.ScanRecords;
-import com.alibaba.fluss.exception.FetchException;
-import com.alibaba.fluss.exception.LogOffsetOutOfRangeException;
-import com.alibaba.fluss.metadata.TableBucket;
-import com.alibaba.fluss.record.ChangeType;
-import com.alibaba.fluss.row.InternalRow;
-import com.alibaba.fluss.types.DataType;
-import com.alibaba.fluss.types.RowType;
+import org.apache.fluss.client.table.Table;
+import org.apache.fluss.client.table.scanner.ScanRecord;
+import org.apache.fluss.client.table.scanner.log.LogScanner;
+import org.apache.fluss.client.table.scanner.log.ScanRecords;
+import org.apache.fluss.exception.FetchException;
+import org.apache.fluss.exception.LogOffsetOutOfRangeException;
+import org.apache.fluss.metadata.TableBucket;
+import org.apache.fluss.record.ChangeType;
+import org.apache.fluss.row.InternalRow;
+import org.apache.fluss.types.DataType;
+import org.apache.fluss.types.RowType;
+
 import lombok.extern.slf4j.Slf4j;
 
 import java.io.IOException;
@@ -299,8 +300,8 @@ public class FlussSourceSplitReader implements SplitReader<FlussRecord, FlussSou
     @SuppressWarnings("resource")
     TableScan createTableScan() {
         TablePath tablePath = config.getTablePath();
-        com.alibaba.fluss.metadata.TablePath flussTablePath =
-                com.alibaba.fluss.metadata.TablePath.of(
+        org.apache.fluss.metadata.TablePath flussTablePath =
+                org.apache.fluss.metadata.TablePath.of(
                         tablePath.getDatabaseName(), tablePath.getTableName());
         Table table = adminClient().connection().getTable(flussTablePath);
         try {
@@ -375,14 +376,7 @@ public class FlussSourceSplitReader implements SplitReader<FlussRecord, FlussSou
         private final FlussSourceSplit split;
         private long nextOffset;
 
-        /**
-         * True once this bounded bucket has reached its end offset. The reader stays tracked (not
-         * removed) because {@code com.alibaba.fluss:fluss-client:0.7.0} can't per-bucket
-         * unsubscribe a non-partitioned table: keeping it lets {@link
-         * #resetTruncatedBuckets(TableScan)} clear a later retention truncation instead of spinning
-         * on an out-of-range poll no one owns. Records from a done bucket are dropped in {@link
-         * #fetch()}.
-         */
+        /** 有界bucket结束后仍保留游标，用于识别并处理后续日志保留引发的位点越界； 已结束bucket的记录继续由{@link #fetch()}忽略，保持原检查点和恢复语义。 */
         private boolean done;
 
         private BucketReader(FlussSourceSplit split, long nextOffset) {

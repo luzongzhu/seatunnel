@@ -1,0 +1,12 @@
+{
+  "version": "1.0.0",
+  "referenceSha256": "a73101b243277f618f0acfd8a38eb31635f9cb903c040168809d480f575654c0",
+  "sourcesSha256": "37ea60d4a3866650b01ecc94c85165684e62027a2e6140e6e47bfc7de4766d00",
+  "classes": [
+    "org/apache/fluss/client/FlussConnection.class",
+    "org/apache/fluss/client/admin/FlussAdmin.class",
+    "org/apache/fluss/client/write/WriterClient.class",
+    "org/apache/fluss/client/table/scanner/log/LogScannerImpl.class",
+    "org/apache/fluss/rpc/netty/client/NettyClient.class"
+  ]
+}

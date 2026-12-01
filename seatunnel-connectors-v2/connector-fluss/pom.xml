@@ -26,7 +26,7 @@
     <name>SeaTunnel : Connectors V2 : Fluss</name>
 
     <properties>
-        <fluss.client.version>0.7.0</fluss.client.version>
+        <fluss.client.version>1.0.0</fluss.client.version>
         <connector.name>connector.fluss</connector.name>
     </properties>
 
@@ -42,9 +42,15 @@
             <version>${project.version}</version>
         </dependency>
         <dependency>
-            <groupId>com.alibaba.fluss</groupId>
+            <groupId>org.apache.fluss</groupId>
             <artifactId>fluss-client</artifactId>
             <version>${fluss.client.version}</version>
+            <exclusions>
+                <exclusion>
+                    <groupId>com.google.code.findbugs</groupId>
+                    <artifactId>jsr305</artifactId>
+                </exclusion>
+            </exclusions>
         </dependency>
         <!--
             fluss-client calls org.apache.commons.lang3.SystemUtils.isJavaVersionAtLeast, which
@@ -72,6 +78,22 @@
                         </goals>
                         <phase>package</phase>
                         <configuration>
+                            <filters combine.children="append">
+                                <filter>
+                                    <artifact>org.apache.fluss:fluss-client</artifact>
+                                    <excludes>
+                                        <!-- 使用连接器固定并重定位的Commons Lang，避免SDK内旧副本先被选中。 -->
+                                        <exclude>org/apache/commons/lang3/**</exclude>
+                                        <exclude>META-INF/versions/**/org/apache/commons/lang3/**</exclude>
+                                        <!-- 固定1.0源码的生命周期修补由本模块编译，避免原SDK类覆盖修补。 -->
+                                        <exclude>org/apache/fluss/client/FlussConnection.class</exclude>
+                                        <exclude>org/apache/fluss/client/write/WriterClient.class</exclude>
+                                        <exclude>org/apache/fluss/client/table/scanner/log/LogScannerImpl.class</exclude>
+                                        <exclude>org/apache/fluss/client/admin/FlussAdmin.class</exclude>
+                                        <exclude>org/apache/fluss/rpc/netty/client/NettyClient.class</exclude>
+                                    </excludes>
+                                </filter>
+                            </filters>
                             <relocations>
                                 <relocation>
                                     <pattern>org.apache.commons.lang3</pattern>

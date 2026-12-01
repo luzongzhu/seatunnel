@@ -29,11 +29,20 @@ Fluss Sink 用于在批处理或流处理作业中，将 SeaTunnel 数据写入�
 
 ## 依赖
 
+当前连接器使用官方 Fluss Client 1.0.0，Source 与 Sink 必须整体替换为同一构建的连接器。
+不要在 `lib/` 额外保留 0.7、0.9 或另一份 1.0 Client；配置名称和 CDC 行写入语义保持不变。
+本次目标为 Fluss 1.0.0，旧服务端兼容性需另行验收。
+
+HA 集群的 `bootstrap.servers` 应填写全部独立 Coordinator 地址，以逗号分隔，
+例如 `coordinator-1:9123,coordinator-2:9123,coordinator-0:9123`。
+客户端通过候选节点发现 Leader，不能仅依赖随机命中备节点的普通 Service。
+所有候选地址及服务端返回的 Coordinator/Tablet 宣告地址都必须能从执行作业的 Worker 访问。
+
 ```xml
 <dependency>
-    <groupId>com.alibaba.fluss</groupId>
+    <groupId>org.apache.fluss</groupId>
     <artifactId>fluss-client</artifactId>
-    <version>0.7.0</version>
+    <version>1.0.0</version>
 </dependency>
 ```
 

@@ -4,6 +4,13 @@
 
 ## dev
 
+### Fluss连接器：客户端升级为1.0.0
+
+Source/Sink使用`org.apache.fluss:fluss-client:1.0.0`，替换旧`com.alibaba.fluss:fluss-client:0.7.0`。
+配置项、字段位置、主键CDC写入和Source位点格式保持；Java包名及依赖闭包发生变化。
+Server和Worker必须使用同一候选连接器并移除外置重复SDK，不能只往lib加入新Client。
+HA填写全部独立Coordinator可达地址；旧服务端以及跨版本保存点/检查点恢复需独立验证，不能据单次初始化成功推断恢复通过。
+
 ### JDBC Sink：未提交数据丢失后拒绝提交
 
 - **影响范围**：开启 checkpoint 且使用手动提交连接的非 XA JDBC Sink（`auto_commit = false`，

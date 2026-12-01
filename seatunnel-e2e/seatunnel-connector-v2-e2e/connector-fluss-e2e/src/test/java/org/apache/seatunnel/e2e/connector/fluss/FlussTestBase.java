@@ -19,6 +19,18 @@ package org.apache.seatunnel.e2e.connector.fluss;
 import org.apache.seatunnel.e2e.common.TestResource;
 import org.apache.seatunnel.e2e.common.TestSuiteBase;
 
+import org.apache.fluss.client.Connection;
+import org.apache.fluss.client.ConnectionFactory;
+import org.apache.fluss.client.admin.Admin;
+import org.apache.fluss.client.admin.OffsetSpec;
+import org.apache.fluss.config.Configuration;
+import org.apache.fluss.metadata.DatabaseDescriptor;
+import org.apache.fluss.metadata.Schema;
+import org.apache.fluss.metadata.TableDescriptor;
+import org.apache.fluss.metadata.TableInfo;
+import org.apache.fluss.metadata.TablePath;
+import org.apache.fluss.types.DataTypes;
+
 import org.awaitility.core.ConditionTimeoutException;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -29,22 +41,12 @@ import org.testcontainers.images.builder.Transferable;
 import org.testcontainers.lifecycle.Startables;
 import org.testcontainers.utility.DockerLoggerFactory;
 
-import com.alibaba.fluss.client.Connection;
-import com.alibaba.fluss.client.ConnectionFactory;
-import com.alibaba.fluss.client.admin.Admin;
-import com.alibaba.fluss.client.admin.OffsetSpec;
-import com.alibaba.fluss.config.Configuration;
-import com.alibaba.fluss.metadata.DatabaseDescriptor;
-import com.alibaba.fluss.metadata.Schema;
-import com.alibaba.fluss.metadata.TableDescriptor;
-import com.alibaba.fluss.metadata.TableInfo;
-import com.alibaba.fluss.metadata.TablePath;
-import com.alibaba.fluss.types.DataTypes;
 import com.github.dockerjava.api.command.InspectContainerResponse;
 import lombok.extern.slf4j.Slf4j;
 
 import java.io.IOException;
 import java.net.Socket;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
@@ -60,7 +62,7 @@ import static org.awaitility.Awaitility.given;
 @Slf4j
 public abstract class FlussTestBase extends TestSuiteBase implements TestResource {
 
-    protected static final String DOCKER_IMAGE = "fluss/fluss:0.7.0";
+    protected static final String DOCKER_IMAGE = "apache/fluss:1.0.0";
     protected static final String DOCKER_ZK_IMAGE = "zookeeper:3.9.2";
 
     protected static final String FLUSS_COORDINATOR_HOST = "fluss_coordinator_e2e";
@@ -76,6 +78,7 @@ public abstract class FlussTestBase extends TestSuiteBase implements TestResourc
     private GenericContainer<?> zookeeperServer;
     private GenericContainer<?> coordinatorServer;
     private GenericContainer<?> tabletServer;
+    private final List<GenericContainer<?>> standbyCoordinators = new ArrayList<>();
 
     protected Connection flussConnection;
 
@@ -142,6 +145,41 @@ public abstract class FlussTestBase extends TestSuiteBase implements TestResourc
                 .pollInterval(5, TimeUnit.SECONDS)
                 .untilAsserted(this::initializeConnection);
         log.info("tabletServer container start success");
+        // 主节点就绪后再启动两个备节点，验证候选地址在备节点优先时仍能发现Leader。
+        for (int index = 1; index <= 2; index++) {
+            String host = FLUSS_COORDINATOR_HOST + "_" + index;
+            GenericContainer<?> standby =
+                    new DynamicFlussContainer(
+                                    host,
+                                    FLUSS_COORDINATOR_PORT,
+                                    FLUSS_COORDINATOR_LOCAL_PORT,
+                                    "coordinator-server.sh")
+                            .withNetwork(NETWORK)
+                            .withNetworkAliases(host)
+                            .withEnv("FLUSS_PROPERTIES", coordinatorEnv)
+                            .withLogConsumer(new Slf4jLogConsumer(log));
+            standbyCoordinators.add(standby);
+            Startables.deepStart(Stream.of(standby)).join();
+            given().ignoreExceptions()
+                    .await()
+                    .atMost(120, TimeUnit.SECONDS)
+                    .until(
+                            () ->
+                                    checkPort(
+                                            standby.getHost(),
+                                            standby.getMappedPort(FLUSS_COORDINATOR_LOCAL_PORT),
+                                            1000));
+        }
+        given().ignoreExceptions()
+                .await()
+                .atMost(120, TimeUnit.SECONDS)
+                .untilAsserted(
+                        () -> {
+                            try (Connection connection =
+                                    ConnectionFactory.createConnection(flussConfig())) {
+                                connection.getAdmin().listDatabases().get(10, TimeUnit.SECONDS);
+                            }
+                        });
         log.info("FlussServer Containers are started");
     }
 
@@ -178,11 +216,18 @@ public abstract class FlussTestBase extends TestSuiteBase implements TestResourc
 
     private Configuration flussConfig() {
         Configuration flussConfig = new Configuration();
+        List<GenericContainer<?>> candidates = new ArrayList<>(standbyCoordinators);
+        candidates.add(coordinatorServer);
         flussConfig.setString(
                 "bootstrap.servers",
-                coordinatorServer.getHost()
-                        + ":"
-                        + coordinatorServer.getMappedPort(FLUSS_COORDINATOR_LOCAL_PORT));
+                candidates.stream()
+                        .map(
+                                server ->
+                                        server.getHost()
+                                                + ":"
+                                                + server.getMappedPort(
+                                                        FLUSS_COORDINATOR_LOCAL_PORT))
+                        .collect(Collectors.joining(",")));
         return flussConfig;
     }
 
@@ -290,6 +335,9 @@ public abstract class FlussTestBase extends TestSuiteBase implements TestResourc
         }
         if (coordinatorServer != null) {
             coordinatorServer.close();
+        }
+        for (GenericContainer<?> standby : standbyCoordinators) {
+            standby.close();
         }
         if (zookeeperServer != null) {
             zookeeperServer.close();

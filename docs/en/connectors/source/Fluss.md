@@ -72,11 +72,15 @@ Fluss databases or tables. The table schema is read automatically from the Fluss
 
 ## Dependency
 
+Source 与 Sink 共用官方 Fluss Client 1.0.0。HA 的 `bootstrap.servers` 可配置逗号分隔的全部独立
+Coordinator 地址；客户端通过候选节点发现 Leader，返回的宣告地址也必须对 Worker 可达。
+替换连接器时同步核对 Server/Worker 的同源依赖，不能额外混入旧客户端。
+
 ```xml
 <dependency>
-    <groupId>com.alibaba.fluss</groupId>
+    <groupId>org.apache.fluss</groupId>
     <artifactId>fluss-client</artifactId>
-    <version>0.7.0</version>
+    <version>1.0.0</version>
 </dependency>
 ```
 

@@ -26,11 +26,12 @@ import org.apache.seatunnel.api.table.catalog.TableSchema;
 import org.apache.seatunnel.connectors.seatunnel.fluss.config.FlussSourceOptions;
 import org.apache.seatunnel.connectors.seatunnel.fluss.config.StartMode;
 
-import com.alibaba.fluss.config.Configuration;
-import com.alibaba.fluss.metadata.TableInfo;
-import com.alibaba.fluss.types.DataField;
-import com.alibaba.fluss.types.DataType;
-import com.alibaba.fluss.types.RowType;
+import org.apache.fluss.config.Configuration;
+import org.apache.fluss.metadata.TableInfo;
+import org.apache.fluss.types.DataField;
+import org.apache.fluss.types.DataType;
+import org.apache.fluss.types.RowType;
+
 import lombok.Getter;
 
 import java.io.Serializable;

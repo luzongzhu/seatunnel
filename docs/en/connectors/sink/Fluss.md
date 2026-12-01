@@ -29,11 +29,15 @@ The target table schema should match the upstream SeaTunnel row schema by field 
 
 ## Dependency
 
+当前连接器使用官方 Fluss Client 1.0.0，Source 与 Sink 必须整体替换为同一构建的连接器。
+不要在 `lib/` 额外保留 0.7、0.9 或另一份 1.0 Client；配置名称和 CDC 行写入语义保持不变。
+本次目标为 Fluss 1.0.0，旧服务端兼容性需另行验收。
+
 ```xml
 <dependency>
-    <groupId>com.alibaba.fluss</groupId>
+    <groupId>org.apache.fluss</groupId>
     <artifactId>fluss-client</artifactId>
-    <version>0.7.0</version>
+    <version>1.0.0</version>
 </dependency>
 ```
 
@@ -50,7 +54,10 @@ The target table schema should match the upstream SeaTunnel row schema by field 
 
 ### bootstrap.servers
 
-The Fluss coordinator address.
+Fluss Coordinator 启动地址，多个独立节点以逗号分隔，例如
+`coordinator-1:9123,coordinator-2:9123,coordinator-0:9123`。
+客户端通过候选地址发现当前 Leader；普通负载均衡 Service 不保证命中 Leader。
+所有候选地址及服务端返回的 Coordinator/Tablet 宣告地址都必须能从执行作业的 Worker 访问。
 
 This value must not be empty or contain only whitespace.
 
