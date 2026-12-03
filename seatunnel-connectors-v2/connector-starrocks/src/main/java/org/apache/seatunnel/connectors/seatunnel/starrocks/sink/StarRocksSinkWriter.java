@@ -20,6 +20,7 @@ package org.apache.seatunnel.connectors.seatunnel.starrocks.sink;
 import org.apache.seatunnel.api.sink.SinkWriter;
 import org.apache.seatunnel.api.sink.SupportMultiTableSinkWriter;
 import org.apache.seatunnel.api.sink.SupportSchemaEvolutionSinkWriter;
+import org.apache.seatunnel.api.table.catalog.CatalogTable;
 import org.apache.seatunnel.api.table.catalog.TablePath;
 import org.apache.seatunnel.api.table.catalog.TableSchema;
 import org.apache.seatunnel.api.table.catalog.exception.CatalogException;
@@ -45,6 +46,7 @@ import java.io.IOException;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.SQLException;
+import java.util.Collections;
 import java.util.Optional;
 
 @Slf4j
@@ -117,6 +119,22 @@ public class StarRocksSinkWriter extends AbstractSinkWriter<SeaTunnelRow, Void>
             throw new CatalogException(
                     String.format("Failed connecting to %s via JDBC.", sinkConfig.getJdbcUrl()), e);
         }
+    }
+
+    @Override
+    public void applySchemaChangeToRuntime(SchemaChangeEvent event) {
+        TableSchema changedSchema =
+                event.getChangeAfter() == null
+                        ? tableSchemaChangeEventDispatcher.reset(tableSchema).apply(event)
+                        : event.getChangeAfter().getTableSchema();
+        CatalogTable restored =
+                CatalogTable.of(
+                        event.tableIdentifier(),
+                        changedSchema,
+                        Collections.emptyMap(),
+                        Collections.emptyList(),
+                        "");
+        applySchemaChange(new RestoreTableSchemaEvent(restored));
     }
 
     /**

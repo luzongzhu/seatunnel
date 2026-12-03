@@ -36,6 +36,9 @@ public class JdbcSinkConfig implements Serializable {
     private String database;
     private String table;
     private List<String> primaryKeys;
+    /** 工厂记录目标键是否继承来源键身份；不是用户配置项。 */
+    @Builder.Default private boolean primaryKeysFromSource = true;
+
     private boolean enableUpsert;
     @Builder.Default private boolean isPrimaryKeyUpdated = true;
     private boolean supportUpsertByInsertOnly;

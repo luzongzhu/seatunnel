@@ -28,6 +28,7 @@ import org.apache.seatunnel.api.sink.MultiTableResourceManager;
 import org.apache.seatunnel.api.sink.SinkWriter;
 import org.apache.seatunnel.api.table.catalog.TablePath;
 import org.apache.seatunnel.api.table.catalog.TableSchema;
+import org.apache.seatunnel.api.table.schema.event.SchemaChangeEvent;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.common.exception.CommonErrorCodeDeprecated;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.config.JdbcConnectionConfig;
@@ -60,7 +61,7 @@ import java.util.Set;
 @Slf4j
 public class JdbcSinkWriter extends AbstractJdbcSinkWriter<ConnectionPoolManager>
         implements SupportRowLevelErrorClassifier<SeaTunnelRow> {
-    private final Integer primaryKeyIndex;
+    private Integer primaryKeyIndex;
     private final Optional<RowErrorCollector> rowErrorCollector;
     private final int batchSize;
     private final Object batchLock = new Object();
@@ -291,6 +292,24 @@ public class JdbcSinkWriter extends AbstractJdbcSinkWriter<ConnectionPoolManager
     @Override
     public Optional<Integer> primaryKey() {
         return primaryKeyIndex != null ? Optional.of(primaryKeyIndex) : Optional.empty();
+    }
+
+    @Override
+    public void applySchemaChange(SchemaChangeEvent event) throws IOException {
+        super.applySchemaChange(event);
+        refreshRuntimeSchema();
+    }
+
+    @Override
+    public void applySchemaChangeToRuntime(SchemaChangeEvent event) throws IOException {
+        super.applySchemaChangeToRuntime(event);
+        refreshRuntimeSchema();
+    }
+
+    private void refreshRuntimeSchema() {
+        isOpen = true;
+        primaryKeyIndex = JdbcSink.getPrimaryKeyIndex(tableSchema).orElse(null);
+        configureOutputFormatForRowErrorHandling();
     }
 
     private void tryOpen() throws IOException {

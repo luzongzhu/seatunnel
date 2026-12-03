@@ -20,9 +20,20 @@ package org.apache.seatunnel.connectors.seatunnel.jdbc.sink;
 import org.apache.seatunnel.api.common.JobContext;
 import org.apache.seatunnel.api.sink.DefaultSinkWriterContext;
 import org.apache.seatunnel.api.sink.SinkWriter;
+import org.apache.seatunnel.api.table.catalog.CatalogTable;
+import org.apache.seatunnel.api.table.catalog.PhysicalColumn;
+import org.apache.seatunnel.api.table.catalog.PrimaryKey;
+import org.apache.seatunnel.api.table.catalog.TableIdentifier;
+import org.apache.seatunnel.api.table.catalog.TablePath;
+import org.apache.seatunnel.api.table.catalog.TableSchema;
+import org.apache.seatunnel.api.table.schema.event.RestoreTableSchemaEvent;
+import org.apache.seatunnel.api.table.type.BasicType;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
+import org.apache.seatunnel.connectors.seatunnel.jdbc.config.JdbcConnectionConfig;
+import org.apache.seatunnel.connectors.seatunnel.jdbc.config.JdbcSinkConfig;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.exception.JdbcConnectorException;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.JdbcOutputFormat;
+import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.dialect.sqlite.SqliteDialect;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.executor.JdbcBatchStatementExecutor;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.xa.XaFacade;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.xa.XaGroupOps;
@@ -31,19 +42,28 @@ import org.apache.seatunnel.connectors.seatunnel.jdbc.state.JdbcSinkState;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 
 import javax.transaction.xa.Xid;
 
 import java.lang.reflect.Field;
+import java.nio.file.Path;
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.Statement;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -51,6 +71,77 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class JdbcExactlyOnceSinkWriterTest {
+
+    @TempDir Path tempDir;
+
+    @Test
+    void restoreFlushesXaWithOldSchemaBeforeAdoptingNewPrimaryKey() throws Exception {
+        TestContext context = createWriter();
+        String jdbcUrl = "jdbc:sqlite:" + tempDir.resolve("xa-runtime-restore.db");
+        try (Connection connection = DriverManager.getConnection(jdbcUrl);
+                Statement statement = connection.createStatement()) {
+            statement.execute("CREATE TABLE restored_users (new_id INTEGER PRIMARY KEY)");
+        }
+        TableSchema oldSchema =
+                TableSchema.builder()
+                        .column(PhysicalColumn.of("id", BasicType.INT_TYPE, 10L, false, null, ""))
+                        .primaryKey(PrimaryKey.of("pk", List.of("id")))
+                        .build();
+        TableSchema restoredSchema =
+                TableSchema.builder()
+                        .column(
+                                PhysicalColumn.of(
+                                        "new_id", BasicType.INT_TYPE, 10L, false, null, ""))
+                        .primaryKey(PrimaryKey.of("pk", List.of("new_id")))
+                        .build();
+        JdbcSinkConfig config =
+                JdbcSinkConfig.builder()
+                        .jdbcConnectionConfig(
+                                JdbcConnectionConfig.builder()
+                                        .url(jdbcUrl)
+                                        .driverName("org.sqlite.JDBC")
+                                        .build())
+                        .database("main")
+                        .table("restored_users")
+                        .primaryKeys(List.of("id"))
+                        .enableUpsert(true)
+                        .build();
+        context.writer.tableSchema = oldSchema;
+        context.writer.prepareCommit(1L);
+        clearInvocations(context.outputFormat);
+        context.writer.jdbcSinkConfig = config;
+        context.writer.dialect = new SqliteDialect();
+        context.writer.sinkTablePath = TablePath.of("main", "restored_users");
+        context.writer.connectionProvider =
+                context.writer.dialect.getJdbcConnectionProvider(config.getJdbcConnectionConfig());
+        doAnswer(
+                        invocation -> {
+                            Assertions.assertSame(oldSchema, context.writer.tableSchema);
+                            Assertions.assertEquals(List.of("id"), config.getPrimaryKeys());
+                            return null;
+                        })
+                .when(context.outputFormat)
+                .flush();
+        try {
+            context.writer.applySchemaChange(
+                    new RestoreTableSchemaEvent(
+                            CatalogTable.of(
+                                    TableIdentifier.of("catalog", "main", "restored_users"),
+                                    restoredSchema,
+                                    Map.of(),
+                                    List.of(),
+                                    "")));
+            Assertions.assertEquals(restoredSchema, context.writer.tableSchema);
+            Assertions.assertEquals(
+                    List.of("new_id"), context.writer.jdbcSinkConfig.getPrimaryKeys());
+            InOrder resourceOrder = inOrder(context.outputFormat);
+            resourceOrder.verify(context.outputFormat).flush();
+            resourceOrder.verify(context.outputFormat).closeStatements();
+            verify(context.outputFormat, never()).close();
+        } finally {
+            context.writer.close();
+        }
+    }
 
     @Test
     void testPrepareCommitWithSameCheckpointGeneratesMonotonicTxIds() throws Exception {

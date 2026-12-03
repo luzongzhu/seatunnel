@@ -151,7 +151,7 @@ public class MultiTableSink
                 SinkContextProxy proxy = new SinkContextProxy(index, replicaNum, context);
                 writers.put(id, sink.createWriter(proxy));
                 proxyContexts.put(id, proxy);
-                sinkWritersContext.put(id, context);
+                sinkWritersContext.put(id, proxy);
             }
         }
         MultiTableSinkWriter writer =
@@ -219,7 +219,7 @@ public class MultiTableSink
                     writers.put(sinkIdentifier, sink.restoreWriter(proxy, state));
                 }
                 proxyContexts.put(sinkIdentifier, proxy);
-                sinkWritersContext.put(sinkIdentifier, context);
+                sinkWritersContext.put(sinkIdentifier, proxy);
             }
         }
         MultiTableSinkWriter writer =

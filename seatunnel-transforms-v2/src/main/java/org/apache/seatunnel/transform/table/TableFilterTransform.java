@@ -20,6 +20,7 @@ package org.apache.seatunnel.transform.table;
 import org.apache.seatunnel.api.table.catalog.CatalogTable;
 import org.apache.seatunnel.api.table.catalog.TableIdentifier;
 import org.apache.seatunnel.api.table.catalog.TableSchema;
+import org.apache.seatunnel.api.table.schema.event.SchemaChangeEvent;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.transform.common.AbstractCatalogSupportMapTransform;
 
@@ -29,12 +30,10 @@ import static org.apache.seatunnel.transform.table.TableFilterConfig.PLUGIN_NAME
 
 public class TableFilterTransform extends AbstractCatalogSupportMapTransform {
 
-    private final CatalogTable inputTable;
     @Getter private final boolean include;
 
     public TableFilterTransform(boolean include, CatalogTable table) {
         super(table);
-        this.inputTable = table;
         this.include = include;
     }
 
@@ -45,12 +44,27 @@ public class TableFilterTransform extends AbstractCatalogSupportMapTransform {
 
     @Override
     protected TableSchema transformTableSchema() {
-        return inputTable.getTableSchema();
+        return inputCatalogTable.getTableSchema();
     }
 
     @Override
     protected TableIdentifier transformTableIdentifier() {
-        return inputTable.getTableId();
+        return inputCatalogTable.getTableId();
+    }
+
+    @Override
+    public SchemaChangeEvent mapSchemaChangeEvent(SchemaChangeEvent event) {
+        if (!include) {
+            return null;
+        }
+        if (event.getChangeAfter() != null) {
+            setInputCatalogTable(event.getChangeAfter());
+            event.setChangeAfter(getProducedCatalogTable());
+            return event;
+        }
+        SchemaChangeEvent mapped = super.mapSchemaChangeEvent(event);
+        mapped.setChangeAfter(getProducedCatalogTable());
+        return mapped;
     }
 
     @Override

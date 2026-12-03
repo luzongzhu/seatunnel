@@ -56,6 +56,7 @@ import com.google.auto.service.AutoService;
 
 import java.sql.Connection;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -164,6 +165,11 @@ public class JdbcSinkFactory implements TableSinkFactory, SupportSinkDryRunValid
         config = ReadonlyConfig.fromMap(new HashMap<>(map));
         final ReadonlyConfig options = config;
         JdbcSinkConfig sinkConfig = JdbcSinkConfig.of(config);
+        sinkConfig.setPrimaryKeysFromSource(
+                primaryKey != null
+                        && sinkConfig.getPrimaryKeys() != null
+                        && new HashSet<>(primaryKey.getColumnNames())
+                                .equals(new HashSet<>(sinkConfig.getPrimaryKeys())));
         FieldIdeEnum fieldIdeEnum = config.get(JdbcSinkOptions.FIELD_IDE);
         catalogTable.getOptions().putAll(sinkTableOptions);
         catalogTable

@@ -17,7 +17,13 @@
 
 package org.apache.seatunnel.connectors.seatunnel.jdbc.internal.dialect.mysql;
 
+import org.apache.seatunnel.api.table.catalog.PhysicalColumn;
+import org.apache.seatunnel.api.table.catalog.TableIdentifier;
 import org.apache.seatunnel.api.table.catalog.TablePath;
+import org.apache.seatunnel.api.table.schema.event.AlterTableAddColumnEvent;
+import org.apache.seatunnel.api.table.schema.event.AlterTableChangeColumnEvent;
+import org.apache.seatunnel.api.table.schema.event.AlterTableModifyColumnEvent;
+import org.apache.seatunnel.api.table.type.BasicType;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.exception.JdbcConnectorException;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.converter.JdbcRowConverter;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.dialect.DatabaseIdentifier;
@@ -28,6 +34,7 @@ import org.apache.seatunnel.connectors.seatunnel.jdbc.source.StringRangeSplitDec
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 
 import lombok.extern.slf4j.Slf4j;
 
@@ -46,8 +53,42 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.zip.CRC32;
 
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
 @Slf4j
 public class MysqlDialectTest {
+
+    @Test
+    void schemaChangeRetainsFirstAndAfterColumnPositions() throws Exception {
+        MysqlDialect dialect = new MysqlDialect();
+        Connection connection = mock(Connection.class);
+        Statement statement = mock(Statement.class);
+        when(connection.createStatement()).thenReturn(statement);
+        TablePath path = TablePath.of("ods", "orders");
+        TableIdentifier id = TableIdentifier.of("fixture", path);
+        PhysicalColumn column =
+                PhysicalColumn.of("code", BasicType.STRING_TYPE, 128L, true, null, null);
+        dialect.applySchemaChange(connection, path, AlterTableAddColumnEvent.addFirst(id, column));
+        dialect.applySchemaChange(
+                connection, path, AlterTableChangeColumnEvent.changeFirst(id, "old_code", column));
+        dialect.applySchemaChange(
+                connection, path, new AlterTableModifyColumnEvent(id, column, true, null));
+        dialect.applySchemaChange(
+                connection, path, AlterTableAddColumnEvent.addAfter(id, column, "id"));
+        dialect.applySchemaChange(connection, path, AlterTableAddColumnEvent.add(id, column));
+        ArgumentCaptor<String> sql = ArgumentCaptor.forClass(String.class);
+        verify(statement, times(5)).execute(sql.capture());
+        for (int i = 0; i < 3; i++) {
+            Assertions.assertTrue(
+                    sql.getAllValues().get(i).endsWith(" FIRST"), sql.getAllValues().get(i));
+        }
+        Assertions.assertTrue(sql.getAllValues().get(3).endsWith(" AFTER `id`"));
+        Assertions.assertFalse(sql.getAllValues().get(4).contains(" FIRST"));
+        Assertions.assertFalse(sql.getAllValues().get(4).contains(" AFTER "));
+    }
 
     @Test
     public void testValidateTableOptionsForMysql() {

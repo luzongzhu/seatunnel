@@ -44,10 +44,14 @@ import lombok.extern.slf4j.Slf4j;
 
 import java.io.IOException;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 /** Iceberg sink writer */
 @Slf4j
@@ -63,6 +67,8 @@ public class IcebergSinkWriter
     private String commitUser = UUID.randomUUID().toString();
 
     private final DataTypeChangeEventHandler dataTypeChangeEventHandler;
+    private final boolean configuredKeysFollowSourcePrimaryKey;
+    private List<String> restoredEqualityKeyNames;
 
     public IcebergSinkWriter(
             IcebergTableLoader icebergTableLoader,
@@ -73,6 +79,12 @@ public class IcebergSinkWriter
         this.icebergTableLoader = icebergTableLoader;
         this.tableSchema = tableSchema;
         this.rowType = tableSchema.toPhysicalRowDataType();
+        this.configuredKeysFollowSourcePrimaryKey =
+                config.isTableSchemaEvolutionEnabled()
+                        && !config.getPrimaryKeys().isEmpty()
+                        && tableSchema.getPrimaryKey() != null
+                        && keyNames(config.getPrimaryKeys())
+                                .equals(keyNames(tableSchema.getPrimaryKey().getColumnNames()));
         this.dataTypeChangeEventHandler = new DataTypeChangeEventDispatcher();
         if (Objects.nonNull(states) && !states.isEmpty()) {
             this.commitUser = states.get(0).getCommitUser();
@@ -83,7 +95,8 @@ public class IcebergSinkWriter
         if (this.writer == null) {
             IcebergWriterFactory icebergWriterFactory =
                     new IcebergWriterFactory(icebergTableLoader, config);
-            this.writer = icebergWriterFactory.createWriter(this.tableSchema);
+            this.writer =
+                    icebergWriterFactory.createWriter(this.tableSchema, restoredEqualityKeyNames);
         }
     }
 
@@ -125,13 +138,23 @@ public class IcebergSinkWriter
             this.rowType = dataTypeChangeEventHandler.reset(rowType).apply(event);
             if (event instanceof RestoreTableSchemaEvent && event.getChangeAfter() != null) {
                 this.tableSchema = event.getChangeAfter().getTableSchema();
+                // 仅原配置确实对应来源主键时沿用权威恢复元数据；独立 equality key 不猜测替换。
+                if (configuredKeysFollowSourcePrimaryKey && tableSchema.getPrimaryKey() != null) {
+                    restoredEqualityKeyNames = tableSchema.getPrimaryKey().getColumnNames();
+                }
             }
             log.info("changed rowType after: {}", fieldsInfo(rowType));
             tryCreateRecordWriter();
-            if (!(event instanceof RestoreTableSchemaEvent)) {
-                writer.applySchemaChange(this.rowType, event);
-            }
+            writer.applySchemaChange(this.rowType, event);
         }
+    }
+
+    private Set<String> keyNames(List<String> names) {
+        return config.isCaseSensitive()
+                ? names.stream()
+                        .map(name -> name.toLowerCase(Locale.ROOT))
+                        .collect(Collectors.toSet())
+                : new HashSet<>(names);
     }
 
     @Override

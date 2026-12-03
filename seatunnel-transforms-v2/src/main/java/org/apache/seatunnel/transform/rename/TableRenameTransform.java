@@ -33,12 +33,12 @@ import org.apache.seatunnel.api.table.schema.event.AlterTableDropColumnEvent;
 import org.apache.seatunnel.api.table.schema.event.AlterTableModifyColumnEvent;
 import org.apache.seatunnel.api.table.schema.event.RestoreTableSchemaEvent;
 import org.apache.seatunnel.api.table.schema.event.SchemaChangeEvent;
+import org.apache.seatunnel.api.table.schema.handler.TableSchemaChangeEventDispatcher;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.transform.common.AbstractCatalogSupportMapTransform;
 
 import org.apache.commons.collections4.CollectionUtils;
 
-import lombok.NonNull;
 import lombok.extern.slf4j.Slf4j;
 
 import java.util.LinkedHashMap;
@@ -53,7 +53,6 @@ import java.util.stream.Collectors;
 public class TableRenameTransform extends AbstractCatalogSupportMapTransform {
     public static String PLUGIN_NAME = "TableRename";
 
-    private CatalogTable inputTable;
     private final TableRenameConfig config;
 
     private TablePath outputTablePath;
@@ -61,7 +60,6 @@ public class TableRenameTransform extends AbstractCatalogSupportMapTransform {
 
     public TableRenameTransform(TableRenameConfig config, CatalogTable table) {
         super(table);
-        this.inputTable = table;
         this.config = config;
     }
 
@@ -71,23 +69,17 @@ public class TableRenameTransform extends AbstractCatalogSupportMapTransform {
     }
 
     @Override
-    public void setInputCatalogTable(@NonNull CatalogTable inputCatalogTable) {
-        super.setInputCatalogTable(inputCatalogTable);
-        this.inputTable = inputCatalogTable;
-    }
-
-    @Override
     protected TableSchema transformTableSchema() {
         return TableSchema.builder()
-                .columns(inputTable.getTableSchema().getColumns())
-                .constraintKey(inputTable.getTableSchema().getConstraintKeys())
-                .primaryKey(inputTable.getTableSchema().getPrimaryKey())
+                .columns(inputCatalogTable.getTableSchema().getColumns())
+                .constraintKey(inputCatalogTable.getTableSchema().getConstraintKeys())
+                .primaryKey(inputCatalogTable.getTableSchema().getPrimaryKey())
                 .build();
     }
 
     @Override
     protected TableIdentifier transformTableIdentifier() {
-        TablePath inputTablePath = inputTable.getTablePath();
+        TablePath inputTablePath = inputCatalogTable.getTablePath();
         String inputDatabaseName = inputTablePath.getDatabaseName();
         String inputSchemaName = inputTablePath.getSchemaName();
         String inputTableName = inputTablePath.getTableName();
@@ -101,7 +93,7 @@ public class TableRenameTransform extends AbstractCatalogSupportMapTransform {
                 TablePath.of(outputDatabaseName, outputSchemaName, outputTableName);
         this.outputTablePath = outputTablePath;
         this.outputTableId = outputTablePath.getFullName();
-        return TableIdentifier.of(inputTable.getCatalogName(), outputTablePath);
+        return TableIdentifier.of(inputCatalogTable.getCatalogName(), outputTablePath);
     }
 
     @Override
@@ -125,15 +117,29 @@ public class TableRenameTransform extends AbstractCatalogSupportMapTransform {
         if (inputTablePath == null) {
             return event;
         }
-        if (outputTablePath.equals(inputTablePath)) {
-            return event;
+        // 同一事件的上游最终 Schema 优先于本地增量，保持字段顺序且避免重复应用。
+        CatalogTable changedTable = event.getChangeAfter();
+        if (changedTable == null) {
+            TableSchema changedSchema =
+                    new TableSchemaChangeEventDispatcher()
+                            .reset(inputCatalogTable.getTableSchema())
+                            .apply(event);
+            changedTable =
+                    CatalogTable.of(
+                            inputCatalogTable.getTableId(),
+                            changedSchema,
+                            inputCatalogTable.getOptions(),
+                            inputCatalogTable.getPartitionKeys(),
+                            inputCatalogTable.getComment(),
+                            inputCatalogTable.getCatalogName(),
+                            inputCatalogTable.getMetadataSchema());
         }
+        setInputCatalogTable(changedTable);
+        CatalogTable producedTable = getProducedCatalogTable();
 
         if (event instanceof RestoreTableSchemaEvent) {
             RestoreTableSchemaEvent sourceEvent = (RestoreTableSchemaEvent) event;
-            setInputCatalogTable(sourceEvent.getChangeAfter());
-            RestoreTableSchemaEvent restoreEvent =
-                    new RestoreTableSchemaEvent(getProducedCatalogTable());
+            RestoreTableSchemaEvent restoreEvent = new RestoreTableSchemaEvent(producedTable);
             restoreEvent.setJobId(sourceEvent.getJobId());
             restoreEvent.setStatement(sourceEvent.getStatement());
             restoreEvent.setSourceDialectName(sourceEvent.getSourceDialectName());
@@ -154,15 +160,15 @@ public class TableRenameTransform extends AbstractCatalogSupportMapTransform {
             newEvent.setJobId(event.getJobId());
             newEvent.setStatement(((AlterTableColumnsEvent) event).getStatement());
             newEvent.setSourceDialectName(((AlterTableColumnsEvent) event).getSourceDialectName());
-            if (event.getChangeAfter() != null) {
-                newEvent.setChangeAfter(
-                        CatalogTable.of(newTableIdentifier, event.getChangeAfter()));
-            }
+            newEvent.setChangeAfter(producedTable);
             return newEvent;
         }
         if (event instanceof AlterTableColumnEvent) {
-            return convertName((AlterTableColumnEvent) event);
+            AlterTableColumnEvent mapped = convertName((AlterTableColumnEvent) event);
+            mapped.setChangeAfter(producedTable);
+            return mapped;
         }
+        event.setChangeAfter(producedTable);
         return event;
     }
 
@@ -261,6 +267,10 @@ public class TableRenameTransform extends AbstractCatalogSupportMapTransform {
                                 modifyColumnEvent.getColumn(),
                                 modifyColumnEvent.isFirst(),
                                 modifyColumnEvent.getAfterColumn());
+                if (modifyColumnEvent.getTypeChanged() != null) {
+                    ((AlterTableModifyColumnEvent) newEvent)
+                            .setTypeChanged(modifyColumnEvent.getTypeChanged());
+                }
                 break;
             case SCHEMA_CHANGE_CHANGE_COLUMN:
                 AlterTableChangeColumnEvent changeColumnEvent = (AlterTableChangeColumnEvent) event;

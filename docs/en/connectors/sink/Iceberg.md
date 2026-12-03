@@ -18,6 +18,10 @@ import ChangeLog from '../changelog/connector-iceberg.md';
 
 Sink connector for Apache Iceberg. It supports CDC writes, automatic table creation, table schema evolution, and multi-table write jobs.
 
+With `iceberg.table.schema-evolution-enabled = true`, column-position changes supplied by the CDC source preserve physical table order. `ADD COLUMN`, `MODIFY COLUMN`, and `CHANGE COLUMN` honor `FIRST` and `AFTER`, including position-only changes whose type stays unchanged. Events in a batch are applied in sequence; existing Iceberg type-promotion and identifier-field restrictions still apply.
+
+Configured equality keys retain their physical field IDs while an existing writer processes column renames. Restore refreshes the runtime writer without repeating physical DDL. A cold writer may follow restored source-primary-key names only when its original explicit equality keys matched that source primary key; an unrelated explicit equality-key rename cannot be inferred from source primary-key metadata. Shared connector configuration is not modified.
+
 ## Key features
 
 - [x] [cdc](../../introduction/concepts/connector-v2-features.md)

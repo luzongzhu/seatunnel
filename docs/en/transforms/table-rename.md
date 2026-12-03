@@ -6,6 +6,8 @@
 
 TableRename transform plugin for rename table name.
 
+表重命名不改变列顺序或行值。结构变更时同步刷新实际输入 Schema，并将 ADD、DROP、MODIFY、RENAME 和恢复事件的表路径、`changeAfter` 与输出行的表标识统一为重命名后的表。`changeAfter` 已包含上游的结构变更，不会再次应用同一变更；恢复事件保留为恢复类型，不重复执行物理 DDL。
+
 ## Options
 
 |          name           | type   | required | default value | Description                                                                                                           |

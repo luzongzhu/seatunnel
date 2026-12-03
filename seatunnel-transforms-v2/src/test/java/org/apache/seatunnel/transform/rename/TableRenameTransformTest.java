@@ -39,6 +39,39 @@ import java.util.Locale;
 
 public class TableRenameTransformTest {
 
+    @Test
+    void directSchemaChangeRefreshesProducedSchemaBeforeRouting() {
+        TableRenameTransform transform =
+                new TableRenameTransform(new TableRenameConfig().setPrefix("ods_"), DEFAULT_TABLE);
+        transform.getProducedCatalogTable();
+        CatalogTable restored =
+                CatalogTable.of(
+                        DEFAULT_TABLE.getTableId(),
+                        TableSchema.builder()
+                                .columns(DEFAULT_TABLE.getTableSchema().getColumns())
+                                .column(
+                                        PhysicalColumn.of(
+                                                "extra",
+                                                BasicType.STRING_TYPE,
+                                                64L,
+                                                true,
+                                                null,
+                                                ""))
+                                .primaryKey(DEFAULT_TABLE.getTableSchema().getPrimaryKey())
+                                .build(),
+                        DEFAULT_TABLE.getOptions(),
+                        DEFAULT_TABLE.getPartitionKeys(),
+                        DEFAULT_TABLE.getComment());
+        AlterTableAddColumnEvent add =
+                AlterTableAddColumnEvent.add(
+                        DEFAULT_TABLE.getTableId(), restored.getTableSchema().getColumn("extra"));
+        add.setChangeAfter(restored);
+        SchemaChangeEvent output = transform.mapSchemaChangeEvent(add);
+        Assertions.assertEquals(
+                4, transform.getProducedCatalogTable().getTableSchema().getColumns().size());
+        Assertions.assertEquals(transform.getProducedCatalogTable(), output.getChangeAfter());
+    }
+
     private static final CatalogTable DEFAULT_TABLE =
             CatalogTable.of(
                     TableIdentifier.of("test", "Database-x", "Schema-x", "Table-x"),

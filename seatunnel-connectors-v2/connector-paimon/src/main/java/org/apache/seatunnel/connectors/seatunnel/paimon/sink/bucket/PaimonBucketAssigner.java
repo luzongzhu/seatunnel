@@ -19,6 +19,7 @@ package org.apache.seatunnel.connectors.seatunnel.paimon.sink.bucket;
 
 import org.apache.paimon.data.InternalRow;
 import org.apache.paimon.index.HashBucketAssigner;
+import org.apache.paimon.schema.TableSchema;
 import org.apache.paimon.table.FileStoreTable;
 import org.apache.paimon.table.Table;
 import org.apache.paimon.table.sink.FixedBucketRowKeyExtractor;
@@ -27,13 +28,15 @@ public class PaimonBucketAssigner {
 
     private boolean isRunning;
 
-    private final FixedBucketRowKeyExtractor extractor;
+    private FixedBucketRowKeyExtractor extractor;
+    private TableSchema extractorSchema;
 
     private final HashBucketAssigner hashBucketAssigner;
 
     public PaimonBucketAssigner(Table table, int numAssigners, int assignId) {
         FileStoreTable fileStoreTable = (FileStoreTable) table;
         this.extractor = new FixedBucketRowKeyExtractor(fileStoreTable.schema());
+        this.extractorSchema = fileStoreTable.schema();
         long dynamicBucketTargetRowNum = fileStoreTable.coreOptions().dynamicBucketTargetRowNum();
         Integer maxBucketsNum = fileStoreTable.coreOptions().dynamicBucketMaxBuckets();
         this.hashBucketAssigner =
@@ -53,6 +56,15 @@ public class PaimonBucketAssigner {
         extractor.setRecord(rowData);
         return hashBucketAssigner.assign(
                 extractor.partition(), extractor.trimmedPrimaryKey().hashCode());
+    }
+
+    /** 在调用方的同一 assigner 锁内刷新行布局，保留已有哈希索引和桶分配状态。 */
+    public int assign(InternalRow rowData, TableSchema schema) {
+        if (extractorSchema != schema) {
+            extractor = new FixedBucketRowKeyExtractor(schema);
+            extractorSchema = schema;
+        }
+        return assign(rowData);
     }
 
     public void prepareCommit(long commitIdentifier) {

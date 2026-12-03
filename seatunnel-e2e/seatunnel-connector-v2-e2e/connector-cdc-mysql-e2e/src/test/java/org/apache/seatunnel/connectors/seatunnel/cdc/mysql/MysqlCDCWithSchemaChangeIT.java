@@ -97,6 +97,9 @@ public class MysqlCDCWithSchemaChangeIT extends TestSuiteBase implements TestRes
     private static final String REPLACE_SOURCE_TABLE = "replace_schema_source";
     private static final String REPLACE_SINK_TABLE = "replace_schema_sink";
 
+    private static final String RENAME_SOURCE_TABLE = "dynamic_rename_source";
+    private static final String RENAME_SINK_TABLE = "dynamic_rename_sink";
+
     /** Stable projection used after add-column evolution to compare source and sink rows. */
     private static final String STABLE_QUERY =
             "select id,name,description,weight from %s.%s order by id";
@@ -356,6 +359,138 @@ public class MysqlCDCWithSchemaChangeIT extends TestSuiteBase implements TestRes
                 }
             }
         }
+    }
+
+    @Order(6)
+    @TestTemplate
+    public void testDynamicFieldRenameWithSchemaChangeAndRestore(TestContainer container)
+            throws Exception {
+        try (Connection connection = getJdbcConnection();
+                Statement statement = connection.createStatement()) {
+            statement.execute("DROP TABLE IF EXISTS shop." + RENAME_SOURCE_TABLE);
+            statement.execute("DROP TABLE IF EXISTS shop." + RENAME_SINK_TABLE);
+            statement.execute(
+                    "CREATE TABLE shop."
+                            + RENAME_SOURCE_TABLE
+                            + " (Id INT PRIMARY KEY, Name VARCHAR(64))");
+            statement.execute(
+                    "CREATE TABLE shop."
+                            + RENAME_SINK_TABLE
+                            + " (ID INT PRIMARY KEY, NAME VARCHAR(64))");
+            statement.execute("INSERT INTO shop." + RENAME_SOURCE_TABLE + " VALUES (1, 'before')");
+        }
+        String jobId = String.valueOf(JobIdGenerator.newJobId());
+        String config = "/mysqlcdc_to_mysql_with_dynamic_rename_schema_change.conf";
+        CompletableFuture<?> execution =
+                CompletableFuture.runAsync(
+                        () -> {
+                            try {
+                                Assertions.assertEquals(
+                                        0, container.executeJob(config, jobId).getExitCode());
+                            } catch (Exception e) {
+                                throw new RuntimeException(e);
+                            }
+                        });
+        Throwable testFailure = null;
+        try {
+            assertDynamicRenameRows(execution, List.of("ID", "NAME"), 1, "before");
+            waitForIncrementalRead(
+                    container, DEFAULT_TABLE_SYNC_TIMEOUT_MS, "shop." + RENAME_SOURCE_TABLE);
+            try (Connection connection = getJdbcConnection();
+                    Statement statement = connection.createStatement()) {
+                statement.execute(
+                        "ALTER TABLE shop."
+                                + RENAME_SOURCE_TABLE
+                                + " ADD COLUMN Extra VARCHAR(64) FIRST");
+                statement.execute(
+                        "UPDATE shop."
+                                + RENAME_SOURCE_TABLE
+                                + " SET Extra='added', Name='after add' WHERE Id=1");
+            }
+            assertDynamicRenameRows(
+                    execution, List.of("EXTRA", "ID", "NAME"), "added", 1, "after add");
+            try (Connection connection = getJdbcConnection();
+                    Statement statement = connection.createStatement()) {
+                statement.execute(
+                        "ALTER TABLE shop."
+                                + RENAME_SOURCE_TABLE
+                                + " RENAME COLUMN Extra TO Renamed");
+                statement.execute(
+                        "ALTER TABLE shop."
+                                + RENAME_SOURCE_TABLE
+                                + " MODIFY COLUMN Renamed VARCHAR(128) AFTER Name");
+                statement.execute(
+                        "UPDATE shop." + RENAME_SOURCE_TABLE + " SET Renamed='changed' WHERE Id=1");
+            }
+            assertDynamicRenameRows(
+                    execution, List.of("ID", "NAME", "RENAMED"), 1, "after add", "changed");
+            try (Connection connection = getJdbcConnection();
+                    Statement statement = connection.createStatement()) {
+                statement.execute(
+                        "ALTER TABLE shop." + RENAME_SOURCE_TABLE + " RENAME COLUMN Id TO NewId");
+                statement.execute(
+                        "UPDATE shop."
+                                + RENAME_SOURCE_TABLE
+                                + " SET Name='key renamed' WHERE NewId=1");
+            }
+            assertDynamicRenameRows(
+                    execution, List.of("NEWID", "NAME", "RENAMED"), 1, "key renamed", "changed");
+            Assertions.assertEquals(0, container.savepointJob(jobId).getExitCode());
+            execution.get(60, TimeUnit.SECONDS);
+            execution =
+                    CompletableFuture.runAsync(
+                            () -> {
+                                try {
+                                    Assertions.assertEquals(
+                                            0, container.restoreJob(config, jobId).getExitCode());
+                                } catch (Exception e) {
+                                    throw new RuntimeException(e);
+                                }
+                            });
+            assertDynamicRenameRows(
+                    execution, List.of("NEWID", "NAME", "RENAMED"), 1, "key renamed", "changed");
+            try (Connection connection = getJdbcConnection();
+                    Statement statement = connection.createStatement()) {
+                statement.execute(
+                        "ALTER TABLE shop." + RENAME_SOURCE_TABLE + " DROP COLUMN Renamed");
+                statement.execute(
+                        "UPDATE shop."
+                                + RENAME_SOURCE_TABLE
+                                + " SET Name='restored' WHERE NewId=1");
+            }
+            assertDynamicRenameRows(execution, List.of("NEWID", "NAME"), 1, "restored");
+        } catch (Exception | AssertionError failure) {
+            testFailure = failure;
+            throw failure;
+        } finally {
+            try {
+                try {
+                    container.cancelJob(jobId);
+                } finally {
+                    execution.get(60, TimeUnit.SECONDS);
+                }
+            } catch (Exception | AssertionError cleanupFailure) {
+                if (testFailure != null) testFailure.addSuppressed(cleanupFailure);
+                else throw cleanupFailure;
+            }
+        }
+    }
+
+    private void assertDynamicRenameRows(
+            CompletableFuture<?> execution, List<String> columns, Object... values) {
+        await().atMost(STRUCTURE_AND_DATA_ASSERT_TIMEOUT_MILLIS, TimeUnit.MILLISECONDS)
+                .untilAsserted(
+                        () -> {
+                            if (execution.isCompletedExceptionally()) execution.join();
+                            Assertions.assertEquals(
+                                    columns,
+                                    query("DESC shop." + RENAME_SINK_TABLE).stream()
+                                            .map(row -> String.valueOf(row.get(0)))
+                                            .collect(Collectors.toList()));
+                            Assertions.assertEquals(
+                                    List.of(Arrays.asList(values)),
+                                    query("SELECT * FROM shop." + RENAME_SINK_TABLE));
+                        });
     }
 
     private void waitForReplaceIncrementalRead(

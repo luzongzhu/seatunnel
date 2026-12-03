@@ -20,6 +20,8 @@ package org.apache.seatunnel.api.table.schema.handler;
 import org.apache.seatunnel.shade.org.apache.commons.lang3.StringUtils;
 
 import org.apache.seatunnel.api.table.catalog.Column;
+import org.apache.seatunnel.api.table.catalog.ConstraintKey;
+import org.apache.seatunnel.api.table.catalog.PrimaryKey;
 import org.apache.seatunnel.api.table.catalog.TableSchema;
 import org.apache.seatunnel.api.table.schema.event.AlterColumnCommentEvent;
 import org.apache.seatunnel.api.table.schema.event.AlterTableAddColumnEvent;
@@ -184,12 +186,60 @@ public class AlterTableSchemaEventHandler implements TableSchemaChangeEventHandl
             column = column.copy(fieldType);
         }
 
-        return applyModifyColumn(
-                schema,
-                oldColumnIndex,
-                column,
-                changeColumnEvent.isFirst(),
-                changeColumnEvent.getAfterColumn());
+        TableSchema changedSchema =
+                applyModifyColumn(
+                        schema,
+                        oldColumnIndex,
+                        column,
+                        changeColumnEvent.isFirst(),
+                        changeColumnEvent.getAfterColumn());
+        String newColumn = column.getName();
+        if (oldColumn.equals(newColumn)) {
+            return changedSchema;
+        }
+        PrimaryKey primaryKey = schema.getPrimaryKey();
+        if (primaryKey != null) {
+            primaryKey =
+                    PrimaryKey.of(
+                            primaryKey.getPrimaryKey(),
+                            primaryKey.getColumnNames().stream()
+                                    .map(name -> oldColumn.equals(name) ? newColumn : name)
+                                    .collect(Collectors.toList()),
+                            primaryKey.getEnableAutoId());
+        }
+        // 列改名同步引用它的键，保留复合键顺序、名称和排序语义。
+        List<ConstraintKey> constraints =
+                schema.getConstraintKeys().stream()
+                        .map(
+                                key -> {
+                                    if (key.getConstraintType()
+                                            != ConstraintKey.ConstraintType.UNIQUE_KEY) {
+                                        return key;
+                                    }
+                                    return ConstraintKey.of(
+                                            key.getConstraintType(),
+                                            key.getConstraintName(),
+                                            key.getColumnNames().stream()
+                                                    .map(
+                                                            keyColumn ->
+                                                                    ConstraintKey
+                                                                            .ConstraintKeyColumn.of(
+                                                                            oldColumn.equals(
+                                                                                            keyColumn
+                                                                                                    .getColumnName())
+                                                                                    ? newColumn
+                                                                                    : keyColumn
+                                                                                            .getColumnName(),
+                                                                            keyColumn
+                                                                                    .getSortType()))
+                                                    .collect(Collectors.toList()));
+                                })
+                        .collect(Collectors.toList());
+        return TableSchema.builder()
+                .columns(changedSchema.getColumns())
+                .primaryKey(primaryKey)
+                .constraintKey(constraints)
+                .build();
     }
 
     private TableSchema applyModifyColumn(

@@ -223,8 +223,8 @@ public class IcebergSinkCDCIT extends TestSuiteBase implements TestResource {
         // Add multiple columns in a single ALTER TABLE statement
         String addMultiColumnsSql =
                 String.format(
-                        "ALTER TABLE %s.%s ADD COLUMN %s VARCHAR(255) DEFAULT 'multi-column-1', "
-                                + "ADD COLUMN %s INT DEFAULT 42, "
+                        "ALTER TABLE %s.%s ADD COLUMN %s VARCHAR(255) DEFAULT 'multi-column-1' FIRST, "
+                                + "ADD COLUMN %s INT DEFAULT 42 AFTER id, "
                                 + "ADD COLUMN %s FLOAT DEFAULT 3.14",
                         MYSQL_DATABASE, SOURCE_TABLE, addField1, addField2, addField3);
         executeSql(addMultiColumnsSql);
@@ -271,6 +271,10 @@ public class IcebergSinkCDCIT extends TestSuiteBase implements TestResource {
                                     field2, "Column " + addField2 + " should exist");
                             Assertions.assertNotNull(
                                     field3, "Column " + addField3 + " should exist");
+                            Assertions.assertEquals(addField1, schema.columns().get(0).name());
+                            int idIndex = schema.columns().indexOf(schema.findField("id"));
+                            Assertions.assertEquals(
+                                    addField2, schema.columns().get(idIndex + 1).name());
 
                             // Verify data in the new columns
                             List<Record> records = loadIcebergTable();
@@ -643,7 +647,7 @@ public class IcebergSinkCDCIT extends TestSuiteBase implements TestResource {
         // Now rename the column
         String renameColumnSql =
                 String.format(
-                        "ALTER TABLE %s.%s CHANGE %s %s VARCHAR(255) DEFAULT 'renamed-column'",
+                        "ALTER TABLE %s.%s CHANGE %s %s VARCHAR(255) DEFAULT 'renamed-column' FIRST",
                         MYSQL_DATABASE, SOURCE_TABLE, oldColumnName, newColumnName);
         executeSql(renameColumnSql);
 
@@ -691,6 +695,7 @@ public class IcebergSinkCDCIT extends TestSuiteBase implements TestResource {
                             // New column should exist
                             Assertions.assertNotNull(
                                     newField, "Column " + newColumnName + " should exist");
+                            Assertions.assertEquals(newColumnName, schema.columns().get(0).name());
 
                             // Verify data in the renamed column
                             List<Record> records = loadIcebergTable();

@@ -18,6 +18,10 @@ import ChangeLog from '../changelog/connector-iceberg.md';
 
 Apache Iceberg 目标连接器支持 CDC 写入、自动建表、表结构变更以及多表写入。
 
+开启 `iceberg.table.schema-evolution-enabled = true` 后，CDC 来源提供的 `ADD COLUMN`、`MODIFY COLUMN` 和 `CHANGE COLUMN` 会保留 `FIRST`、`AFTER` 指定的物理列序，包括类型不变、仅调整位置的事件。同一批次按事件顺序应用；既有 Iceberg 类型提升与标识字段限制保持不变。
+
+显式配置的 equality key 在当前写入器处理列改名时保持原物理字段 ID。恢复事件只刷新运行态写入器，不重复执行物理 DDL。冷写入器仅在原 equality key 与来源主键一致时跟随权威恢复主键列名；独立配置的 equality key 改名不能依据来源主键猜测恢复。各写入器不修改共享连接器配置。
+
 ## 主要特性
 
 - [x] [cdc](../../introduction/concepts/connector-v2-features.md)

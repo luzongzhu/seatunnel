@@ -152,6 +152,10 @@ The warehouse path should start with `s3a://`.
 
 ## Schema Evolution
 
+Column-position changes preserve the physical table order: `ADD COLUMN`, `MODIFY COLUMN`, and `CHANGE COLUMN` honor `FIRST` and `AFTER` when supplied by the CDC source. Events in one batch are applied in order against the schema produced by the previous event, including columns added or renamed earlier in that batch. Existing type-conversion and primary-key restrictions still apply.
+
+Dynamic-bucket writers refresh their key extractors after schema changes, while retaining the existing bucket assignment state. Inserting or moving a column before a primary key does not change that key's channel or previously assigned bucket.
+
 CDC ingestion supports a limited number of schema changes. The currently supported schema changes are:
 
 * Adding columns.

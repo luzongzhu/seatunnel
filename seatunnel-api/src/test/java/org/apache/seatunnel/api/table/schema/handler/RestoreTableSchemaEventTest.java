@@ -18,9 +18,12 @@
 package org.apache.seatunnel.api.table.schema.handler;
 
 import org.apache.seatunnel.api.table.catalog.CatalogTable;
+import org.apache.seatunnel.api.table.catalog.ConstraintKey;
 import org.apache.seatunnel.api.table.catalog.PhysicalColumn;
+import org.apache.seatunnel.api.table.catalog.PrimaryKey;
 import org.apache.seatunnel.api.table.catalog.TableIdentifier;
 import org.apache.seatunnel.api.table.catalog.TableSchema;
+import org.apache.seatunnel.api.table.schema.event.AlterTableChangeColumnEvent;
 import org.apache.seatunnel.api.table.schema.event.RestoreTableSchemaEvent;
 import org.apache.seatunnel.api.table.type.BasicType;
 import org.apache.seatunnel.api.table.type.SeaTunnelRowType;
@@ -29,8 +32,53 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
 import java.util.Collections;
+import java.util.List;
 
 class RestoreTableSchemaEventTest {
+
+    @Test
+    void renamedColumnsKeepPrimaryAndUniqueKeyIdentity() {
+        CatalogTable initial = table(true);
+        TableSchema original =
+                TableSchema.builder()
+                        .columns(initial.getTableSchema().getColumns())
+                        .primaryKey(PrimaryKey.of("pk", List.of("id", "email"), true))
+                        .constraintKey(
+                                ConstraintKey.of(
+                                        ConstraintKey.ConstraintType.UNIQUE_KEY,
+                                        "uk",
+                                        List.of(
+                                                ConstraintKey.ConstraintKeyColumn.of(
+                                                        "email",
+                                                        ConstraintKey.ColumnSortType.DESC))))
+                        .build();
+        TableSchema renamed =
+                new AlterTableSchemaEventHandler()
+                        .reset(original)
+                        .apply(
+                                AlterTableChangeColumnEvent.change(
+                                        initial.getTableId(),
+                                        "email",
+                                        PhysicalColumn.of(
+                                                "new_email",
+                                                BasicType.STRING_TYPE,
+                                                128L,
+                                                true,
+                                                null,
+                                                "")));
+        Assertions.assertArrayEquals(
+                new String[] {"id", "name", "new_email"}, renamed.getFieldNames());
+        Assertions.assertEquals(
+                List.of("id", "new_email"), renamed.getPrimaryKey().getColumnNames());
+        Assertions.assertEquals(Boolean.TRUE, renamed.getPrimaryKey().getEnableAutoId());
+        Assertions.assertEquals(
+                "new_email",
+                renamed.getConstraintKeys().get(0).getColumnNames().get(0).getColumnName());
+        Assertions.assertEquals(
+                ConstraintKey.ColumnSortType.DESC,
+                renamed.getConstraintKeys().get(0).getColumnNames().get(0).getSortType());
+        Assertions.assertEquals(List.of("id", "email"), original.getPrimaryKey().getColumnNames());
+    }
 
     @Test
     void dispatchersReplaceRuntimeSchemaWithCheckpointSchema() {

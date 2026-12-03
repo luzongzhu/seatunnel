@@ -114,7 +114,7 @@ public class PaimonSinkWriter
 
     private final JobContext jobContext;
 
-    private final RowAssignerChannelComputer rowAssignerChannelComputer;
+    private RowAssignerChannelComputer rowAssignerChannelComputer;
 
     private final int parallelism;
 
@@ -246,7 +246,9 @@ public class PaimonSinkWriter
                             // corrupt the internal hash map structure, leading to the
                             // ArrayIndexOutOfBoundsException during rehashing operations
                             synchronized (bucketAssigner) {
-                                tableWrite.write(rowData, bucketAssigner.assign(rowData));
+                                tableWrite.write(
+                                        rowData,
+                                        bucketAssigner.assign(rowData, sinkPaimonTableSchema));
                                 bucketAssigners.add(bucketAssigner);
                             }
                         } else {
@@ -295,6 +297,9 @@ public class PaimonSinkWriter
             }
         }
         this.sinkPaimonTableSchema = this.paimonTable.schema();
+        this.rowAssignerChannelComputer =
+                new RowAssignerChannelComputer(sinkPaimonTableSchema, parallelism);
+        rowAssignerChannelComputer.setup(parallelism);
         this.newTableWrite();
     }
 

@@ -44,6 +44,7 @@ import org.apache.commons.collections4.CollectionUtils;
 
 import lombok.extern.slf4j.Slf4j;
 
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -57,14 +58,12 @@ import java.util.stream.Collectors;
 public class FieldRenameTransform extends AbstractCatalogSupportMapTransform {
     public static String PLUGIN_NAME = "FieldRename";
 
-    private CatalogTable inputTable;
     private final FieldRenameConfig config;
     private TableSchemaChangeEventHandler tableSchemaChangeEventHandler;
 
     public FieldRenameTransform(FieldRenameConfig config, CatalogTable table) {
         super(table);
         this.config = config;
-        this.inputTable = table;
         this.tableSchemaChangeEventHandler = new TableSchemaChangeEventDispatcher();
     }
 
@@ -80,34 +79,35 @@ public class FieldRenameTransform extends AbstractCatalogSupportMapTransform {
 
     @Override
     public SchemaChangeEvent mapSchemaChangeEvent(SchemaChangeEvent event) {
-        if (event instanceof RestoreTableSchemaEvent && event.getChangeAfter() != null) {
-            CatalogTable restoredTable = event.getChangeAfter();
-            this.inputTable =
+        // 上游提供的是事件生效后的实际行布局，不能再次应用同一 RENAME 或列位置变更。
+        CatalogTable changedTable = event.getChangeAfter();
+        if (changedTable == null) {
+            TableSchema changedSchema =
+                    tableSchemaChangeEventHandler
+                            .reset(inputCatalogTable.getTableSchema())
+                            .apply(event);
+            changedTable =
                     CatalogTable.of(
-                            restoredTable.getTableId(),
-                            restoredTable.getTableSchema(),
-                            restoredTable.getOptions(),
-                            restoredTable.getPartitionKeys(),
-                            restoredTable.getComment(),
-                            restoredTable.getCatalogName(),
-                            restoredTable.getMetadataSchema());
-            this.inputCatalogTable = this.inputTable;
-            this.outputCatalogTable = null;
-            event.setChangeAfter(getProducedCatalogTable());
-            return event;
+                            inputCatalogTable.getTableId(),
+                            changedSchema,
+                            inputCatalogTable.getOptions(),
+                            inputCatalogTable.getPartitionKeys(),
+                            inputCatalogTable.getComment(),
+                            inputCatalogTable.getCatalogName(),
+                            inputCatalogTable.getMetadataSchema());
         }
+        setInputCatalogTable(changedTable);
 
-        TableSchema newTableSchema =
-                tableSchemaChangeEventHandler.reset(inputTable.getTableSchema()).apply(event);
-        this.inputTable =
-                CatalogTable.of(
-                        inputTable.getTableId(),
-                        newTableSchema,
-                        inputTable.getOptions(),
-                        inputTable.getPartitionKeys(),
-                        inputTable.getComment());
-
-        if (event instanceof AlterTableColumnsEvent) {
+        SchemaChangeEvent mappedEvent;
+        if (event instanceof RestoreTableSchemaEvent) {
+            RestoreTableSchemaEvent restored =
+                    new RestoreTableSchemaEvent(getProducedCatalogTable());
+            RestoreTableSchemaEvent original = (RestoreTableSchemaEvent) event;
+            restored.setJobId(original.getJobId());
+            restored.setStatement(original.getStatement());
+            restored.setSourceDialectName(original.getSourceDialectName());
+            mappedEvent = restored;
+        } else if (event instanceof AlterTableColumnsEvent) {
             AlterTableColumnsEvent alterTableColumnsEvent = (AlterTableColumnsEvent) event;
             AlterTableColumnsEvent newEvent =
                     new AlterTableColumnsEvent(
@@ -119,27 +119,24 @@ public class FieldRenameTransform extends AbstractCatalogSupportMapTransform {
             newEvent.setJobId(event.getJobId());
             newEvent.setStatement(((AlterTableColumnsEvent) event).getStatement());
             newEvent.setSourceDialectName(((AlterTableColumnsEvent) event).getSourceDialectName());
-            if (event.getChangeAfter() != null) {
-                newEvent.setChangeAfter(
-                        CatalogTable.of(
-                                event.getChangeAfter().getTableId(), event.getChangeAfter()));
-            }
-            return newEvent;
+            mappedEvent = newEvent;
+        } else if (event instanceof AlterTableColumnEvent) {
+            mappedEvent = convertName((AlterTableColumnEvent) event);
+        } else {
+            mappedEvent = event;
         }
-        if (event instanceof AlterTableColumnEvent) {
-            return convertName((AlterTableColumnEvent) event);
-        }
-        return event;
+        mappedEvent.setChangeAfter(getProducedCatalogTable());
+        return mappedEvent;
     }
 
     @Override
     protected TableSchema transformTableSchema() {
-        return convertTableSchema(inputTable.getTableSchema());
+        return convertTableSchema(inputCatalogTable.getTableSchema());
     }
 
     @Override
     protected TableIdentifier transformTableIdentifier() {
-        return inputTable.getTableId();
+        return inputCatalogTable.getTableId();
     }
 
     @VisibleForTesting
@@ -248,22 +245,13 @@ public class FieldRenameTransform extends AbstractCatalogSupportMapTransform {
                                 convertName(modifyColumnEvent.getColumn()),
                                 modifyColumnEvent.isFirst(),
                                 convertName(modifyColumnEvent.getAfterColumn()));
+                if (modifyColumnEvent.getTypeChanged() != null) {
+                    ((AlterTableModifyColumnEvent) newEvent)
+                            .setTypeChanged(modifyColumnEvent.getTypeChanged());
+                }
                 break;
             case SCHEMA_CHANGE_CHANGE_COLUMN:
                 AlterTableChangeColumnEvent changeColumnEvent = (AlterTableChangeColumnEvent) event;
-                boolean nameChanged =
-                        !changeColumnEvent
-                                .getOldColumn()
-                                .equals(changeColumnEvent.getColumn().getName());
-                if (nameChanged) {
-                    log.warn(
-                            "FieldRenameTransform does not support changing column name, "
-                                    + "old column name: {}, new column name: {}",
-                            changeColumnEvent.getOldColumn(),
-                            changeColumnEvent.getColumn().getName());
-                    return changeColumnEvent;
-                }
-
                 newEvent =
                         new AlterTableChangeColumnEvent(
                                 event.tableIdentifier(),
@@ -287,7 +275,9 @@ public class FieldRenameTransform extends AbstractCatalogSupportMapTransform {
                             convertTableSchema(event.getChangeAfter().getTableSchema()),
                             event.getChangeAfter().getOptions(),
                             event.getChangeAfter().getPartitionKeys(),
-                            event.getChangeAfter().getComment());
+                            event.getChangeAfter().getComment(),
+                            event.getChangeAfter().getCatalogName(),
+                            event.getChangeAfter().getMetadataSchema());
             newEvent.setChangeAfter(newChangeAfter);
         }
         return newEvent;
@@ -298,11 +288,20 @@ public class FieldRenameTransform extends AbstractCatalogSupportMapTransform {
     }
 
     private TableSchema convertTableSchema(TableSchema tableSchema) {
+        HashSet<String> outputNames = new HashSet<>();
         List<Column> columns =
                 tableSchema.getColumns().stream()
                         .map(
                                 column -> {
                                     String newColumnName = convertName(column.getName());
+                                    if (!outputNames.add(newColumnName)) {
+                                        throw new IllegalArgumentException(
+                                                "FieldRename table "
+                                                        + inputCatalogTable.getTablePath()
+                                                        + " produces duplicate column '"
+                                                        + newColumnName
+                                                        + "'");
+                                    }
                                     return column.rename(newColumnName);
                                 })
                         .collect(Collectors.toList());

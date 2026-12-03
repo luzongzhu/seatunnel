@@ -38,6 +38,7 @@ import org.apache.seatunnel.connectors.seatunnel.paimon.data.PaimonTypeMapper;
 
 import org.apache.paimon.catalog.Identifier;
 import org.apache.paimon.schema.SchemaChange;
+import org.apache.paimon.table.FileStoreTable;
 import org.apache.paimon.types.DataField;
 import org.apache.paimon.types.DataType;
 import org.apache.paimon.utils.BranchManager;
@@ -60,7 +61,7 @@ public class AlterPaimonTableSchemaEventHandler {
 
     private final PaimonCatalog paimonCatalog;
 
-    private final org.apache.paimon.schema.TableSchema sinkPaimonTableSchema;
+    private org.apache.paimon.schema.TableSchema sinkPaimonTableSchema;
 
     private final TablePath paimonTablePath;
 
@@ -84,6 +85,14 @@ public class AlterPaimonTableSchemaEventHandler {
         if (event instanceof AlterTableColumnsEvent) {
             for (AlterTableColumnEvent columnEvent : ((AlterTableColumnsEvent) event).getEvents()) {
                 applySingleSchemaChangeEvent(columnEvent);
+                // 后续事件可能引用本批次刚新增或改名的列，必须读取本次变更后的物理结构。
+                FileStoreTable table =
+                        (FileStoreTable) paimonCatalog.getPaimonTable(paimonTablePath);
+                if (StringUtils.isNotEmpty(branch)
+                        && !BranchManager.DEFAULT_MAIN_BRANCH.equalsIgnoreCase(branch)) {
+                    table = table.switchToBranch(branch);
+                }
+                sinkPaimonTableSchema = table.schema();
             }
         } else if (event instanceof AlterTableColumnEvent) {
             applySingleSchemaChangeEvent(event);
@@ -103,9 +112,11 @@ public class AlterPaimonTableSchemaEventHandler {
             Column column = alterTableAddColumnEvent.getColumn();
             String afterColumnName = alterTableAddColumnEvent.getAfterColumn();
             SchemaChange.Move move =
-                    StringUtils.isBlank(afterColumnName)
-                            ? null
-                            : SchemaChange.Move.after(column.getName(), afterColumnName);
+                    alterTableAddColumnEvent.isFirst()
+                            ? SchemaChange.Move.first(column.getName())
+                            : StringUtils.isBlank(afterColumnName)
+                                    ? null
+                                    : SchemaChange.Move.after(column.getName(), afterColumnName);
             BasicTypeDefine<DataType> reconvertColumn = PaimonTypeMapper.INSTANCE.reconvert(column);
             DataType nativeType = reconvertColumn.getNativeType();
             List<SchemaChange> schemaChanges = new ArrayList<>();
@@ -123,12 +134,22 @@ public class AlterPaimonTableSchemaEventHandler {
         } else if (event instanceof AlterTableModifyColumnEvent) {
             Column column = ((AlterTableModifyColumnEvent) event).getColumn();
             String afterColumn = ((AlterTableModifyColumnEvent) event).getAfterColumn();
-            updateColumn(column, column.getName(), identifier, afterColumn);
+            updateColumn(
+                    column,
+                    column.getName(),
+                    identifier,
+                    ((AlterTableModifyColumnEvent) event).isFirst(),
+                    afterColumn);
         } else if (event instanceof AlterTableChangeColumnEvent) {
             Column column = ((AlterTableChangeColumnEvent) event).getColumn();
             String afterColumn = ((AlterTableChangeColumnEvent) event).getAfterColumn();
             String oldColumn = ((AlterTableChangeColumnEvent) event).getOldColumn();
-            updateColumn(column, oldColumn, identifier, afterColumn);
+            updateColumn(
+                    column,
+                    oldColumn,
+                    identifier,
+                    ((AlterTableChangeColumnEvent) event).isFirst(),
+                    afterColumn);
             if (!column.getName().equals(oldColumn)) {
                 paimonCatalog.alterTable(
                         identifier, SchemaChange.renameColumn(oldColumn, column.getName()), false);
@@ -155,7 +176,11 @@ public class AlterPaimonTableSchemaEventHandler {
     }
 
     private void updateColumn(
-            Column newColumn, String oldColumnName, Identifier identifier, String afterTheColumn) {
+            Column newColumn,
+            String oldColumnName,
+            Identifier identifier,
+            boolean first,
+            String afterTheColumn) {
         BasicTypeDefine<DataType> reconvertColumn = PaimonTypeMapper.INSTANCE.reconvert(newColumn);
         int idx = sinkPaimonTableSchema.fieldNames().indexOf(oldColumnName);
         Preconditions.checkState(
@@ -185,11 +210,13 @@ public class AlterPaimonTableSchemaEventHandler {
                                 "Cannot convert field %s from type %s to %s of Paimon table %s.",
                                 oldColumnName, oldDataType, newDataType, identifier.getFullName()));
         }
-        if (StringUtils.isNotBlank(afterTheColumn)) {
+        if (first || StringUtils.isNotBlank(afterTheColumn)) {
             paimonCatalog.alterTable(
                     identifier,
                     SchemaChange.updateColumnPosition(
-                            SchemaChange.Move.after(oldColumnName, afterTheColumn)),
+                            first
+                                    ? SchemaChange.Move.first(oldColumnName)
+                                    : SchemaChange.Move.after(oldColumnName, afterTheColumn)),
                     false);
         }
         String comment = newColumn.getComment();

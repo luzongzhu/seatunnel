@@ -17,6 +17,7 @@
 
 package org.apache.seatunnel.api.sink;
 
+import org.apache.seatunnel.api.table.schema.event.RestoreTableSchemaEvent;
 import org.apache.seatunnel.api.table.schema.event.SchemaChangeEvent;
 
 import java.io.IOException;
@@ -31,6 +32,15 @@ public interface SupportSchemaEvolutionSinkWriter {
      * @throws IOException
      */
     void applySchemaChange(SchemaChangeEvent event) throws IOException;
+
+    /**
+     * 共享物理表的 DDL 已执行后刷新当前副本的运行态。调用方须先在队列屏障内 flush 所有相关副本，不得再次执行物理 DDL。
+     * 保留原事件供实现更新独立配置键；默认实现要求非空的权威最终 changeAfter，并复用既有恢复事件契约。 允许接收缺少 changeAfter 事件的实现应覆盖本方法，从自己的旧
+     * Schema 推导运行态，不能重复执行物理 DDL。
+     */
+    default void applySchemaChangeToRuntime(SchemaChangeEvent event) throws IOException {
+        applySchemaChange(new RestoreTableSchemaEvent(event.getChangeAfter()));
+    }
 
     /**
      * Returns a stable identifier of the physical sink table this writer commits to. Multi-table

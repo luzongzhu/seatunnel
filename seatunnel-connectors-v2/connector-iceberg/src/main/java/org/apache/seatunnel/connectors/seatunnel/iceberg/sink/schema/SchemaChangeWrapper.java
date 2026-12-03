@@ -22,6 +22,7 @@ import org.apache.seatunnel.shade.com.google.common.collect.Maps;
 import org.apache.iceberg.types.Type;
 
 import java.util.Collection;
+import java.util.LinkedHashMap;
 import java.util.Map;
 
 public class SchemaChangeWrapper {
@@ -29,6 +30,12 @@ public class SchemaChangeWrapper {
     private final Map<String, SchemaDeleteColumn> deleteColumns = Maps.newHashMap();
     private final Map<String, SchemaModifyColumn> modifyColumns = Maps.newHashMap();
     private final Map<String, SchemaChangeColumn> changeColumns = Maps.newHashMap();
+    // 保留事件内的位置指令顺序；null 表示 FIRST，其余值表示 AFTER 的参照列。
+    private final Map<String, String> columnPositions = new LinkedHashMap<>();
+
+    public Map<String, String> columnPositions() {
+        return columnPositions;
+    }
 
     public Collection<SchemaAddColumn> addColumns() {
         return addColumns.values();
@@ -50,7 +57,8 @@ public class SchemaChangeWrapper {
         return addColumns.isEmpty()
                 && modifyColumns.isEmpty()
                 && deleteColumns.isEmpty()
-                && changeColumns.isEmpty();
+                && changeColumns.isEmpty()
+                && columnPositions.isEmpty();
     }
 
     public void addColumn(String parentName, String name, Type type) {
@@ -68,5 +76,12 @@ public class SchemaChangeWrapper {
 
     public void changeColumn(String oldName, String newName) {
         changeColumns.put(newName, new SchemaChangeColumn(oldName, newName));
+    }
+
+    /** 记录显式列位置，未提供 FIRST 或 AFTER 时维持物理表当前列序。 */
+    public void moveColumn(String name, boolean first, String afterColumn) {
+        if (first || afterColumn != null) {
+            columnPositions.put(name, first ? null : afterColumn);
+        }
     }
 }

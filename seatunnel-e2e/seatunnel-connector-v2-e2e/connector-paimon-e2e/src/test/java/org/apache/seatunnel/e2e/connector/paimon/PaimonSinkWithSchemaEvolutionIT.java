@@ -168,6 +168,9 @@ public class PaimonSinkWithSchemaEvolutionIT extends AbstractPaimonIT implements
                                     queryPaimon(null, 0, Integer.MAX_VALUE));
                         });
 
+        // 在原有数据校验前后恢复相同列集合，单独核对位置事件的物理列序。
+        verifyColumnPositionChanges();
+
         // Case 1: Add columns with data at same time
         shopDatabase.setTemplateName("add_columns").createAndInitialize();
         // Because the paimon is not supported default value, so when the source table add columns
@@ -218,6 +221,22 @@ public class PaimonSinkWithSchemaEvolutionIT extends AbstractPaimonIT implements
                             String jobStatus = container.getJobStatus(jobId);
                             Assertions.assertEquals("RUNNING", jobStatus);
                         });
+    }
+
+    private void verifyColumnPositionChanges() throws SQLException {
+        String table = MYSQL_DATABASE + "." + SOURCE_TABLE;
+        String[] changes = {
+            "ADD COLUMN position_probe INT NULL FIRST",
+            "MODIFY COLUMN position_probe INT NULL AFTER id",
+            "CHANGE COLUMN position_probe position_renamed INT NULL FIRST",
+            "DROP COLUMN position_renamed"
+        };
+        for (String change : changes) {
+            try (Connection connection = getJdbcConnection()) {
+                connection.createStatement().execute("ALTER TABLE " + table + " " + change);
+            }
+            await().atMost(40, TimeUnit.SECONDS).untilAsserted(this::verifySchema);
+        }
     }
 
     private List<ImmutableTriple<String[], Integer, Integer>>

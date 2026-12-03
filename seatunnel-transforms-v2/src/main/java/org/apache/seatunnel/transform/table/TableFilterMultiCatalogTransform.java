@@ -77,7 +77,7 @@ public class TableFilterMultiCatalogTransform extends AbstractMultiCatalogMapTra
             if (tableTransform instanceof TableFilterTransform) {
                 TableFilterTransform tableFilterTransform = (TableFilterTransform) tableTransform;
                 if (tableFilterTransform.isInclude()) {
-                    outputTables.add(catalogTable);
+                    outputTables.add(tableFilterTransform.getProducedCatalogTable());
                 } else {
                     log.info("Table {} is filtered out", tableId);
                 }

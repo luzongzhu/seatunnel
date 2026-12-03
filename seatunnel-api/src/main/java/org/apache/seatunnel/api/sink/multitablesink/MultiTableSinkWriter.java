@@ -26,6 +26,7 @@ import org.apache.seatunnel.api.sink.MultiTableResourceManager;
 import org.apache.seatunnel.api.sink.SinkWriter;
 import org.apache.seatunnel.api.sink.SupportMultiTableSinkWriter;
 import org.apache.seatunnel.api.sink.SupportSchemaEvolutionSinkWriter;
+import org.apache.seatunnel.api.table.schema.event.RestoreTableSchemaEvent;
 import org.apache.seatunnel.api.table.schema.event.SchemaChangeEvent;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.api.tracing.MDCTracer;
@@ -501,9 +502,47 @@ public class MultiTableSinkWriter
             throws IOException {
         List<SchemaChangeDispatchTarget> dispatchTargets =
                 collectSchemaChangeDispatchTargets(event);
+        // 队列已排空但各 writer 仍可有旧 SQL 缓冲，所有目标必须先 flush 再执行物理 DDL。
+        Map<SinkIdentifier, Throwable> flushFailures = new HashMap<>();
+        Map<String, Throwable> physicalFlushFailures = new HashMap<>();
+        for (SchemaChangeDispatchTarget target : dispatchTargets) {
+            SinkWriter.Context context = sinkWritersContext.get(target.getSinkIdentifier());
+            RunnableWithException flush = context == null ? null : context.getFlushAction();
+            if (flush != null) {
+                try {
+                    flush.run();
+                } catch (InterruptedException failure) {
+                    Thread.currentThread().interrupt();
+                    throwAsIOException(failure);
+                } catch (Throwable failure) {
+                    if (!failurePolicy.continueOtherTables()) throwAsIOException(failure);
+                    flushFailures.put(target.getSinkIdentifier(), failure);
+                    extractPhysicalSinkIdentifier(target.getWriter())
+                            .ifPresent(table -> physicalFlushFailures.put(table, failure));
+                }
+            }
+        }
+        Set<String> changedPhysicalTables = new HashSet<>();
         for (SchemaChangeDispatchTarget dispatchTarget : dispatchTargets) {
             try {
-                applySchemaChangeToTarget(event, dispatchTarget);
+                Optional<String> physicalTable =
+                        extractPhysicalSinkIdentifier(dispatchTarget.getWriter());
+                Throwable flushFailure = flushFailures.get(dispatchTarget.getSinkIdentifier());
+                if (flushFailure == null && physicalTable.isPresent())
+                    flushFailure = physicalFlushFailures.get(physicalTable.get());
+                if (flushFailure != null) {
+                    schemaChangeFailures.add(
+                            new SchemaChangeFailure(
+                                    dispatchTarget.getSinkIdentifier().getTableIdentifier(),
+                                    flushFailure));
+                    continue;
+                }
+                boolean runtimeOnly =
+                        !(event instanceof RestoreTableSchemaEvent)
+                                && physicalTable.isPresent()
+                                && changedPhysicalTables.contains(physicalTable.get());
+                applySchemaChangeToTarget(event, dispatchTarget, runtimeOnly);
+                physicalTable.ifPresent(changedPhysicalTables::add);
             } catch (InterruptedException error) {
                 Thread.currentThread().interrupt();
                 throwAsIOException(error);
@@ -525,7 +564,8 @@ public class MultiTableSinkWriter
      * the shared schema-change barrier.
      */
     private void applySchemaChangeToTarget(
-            SchemaChangeEvent event, SchemaChangeDispatchTarget dispatchTarget) throws Throwable {
+            SchemaChangeEvent event, SchemaChangeDispatchTarget dispatchTarget, boolean runtimeOnly)
+            throws Throwable {
         log.info(
                 "Start apply schema change for table {} sub-writer {} ({})",
                 dispatchTarget.getSinkIdentifier().getTableIdentifier(),
@@ -536,14 +576,22 @@ public class MultiTableSinkWriter
                 MultiTableFailurePhase.CHECKPOINT,
                 () -> {
                     if (dispatchTarget.getWriter() instanceof SupportSchemaEvolutionSinkWriter) {
-                        ((SupportSchemaEvolutionSinkWriter) dispatchTarget.getWriter())
-                                .applySchemaChange(event);
+                        SupportSchemaEvolutionSinkWriter writer =
+                                (SupportSchemaEvolutionSinkWriter) dispatchTarget.getWriter();
+                        if (runtimeOnly) writer.applySchemaChangeToRuntime(event);
+                        else writer.applySchemaChange(event);
                     } else {
                         // TODO remove deprecated method
                         dispatchTarget.getWriter().applySchemaChange(event);
                     }
                     return null;
                 });
+        SinkWriter<SeaTunnelRow, ?, ?> writer = dispatchTarget.getWriter();
+        if (writer instanceof SupportMultiTableSinkWriter) {
+            sinkPrimaryKeys.put(
+                    dispatchTarget.getSinkIdentifier().getTableIdentifier(),
+                    ((SupportMultiTableSinkWriter<?>) writer).primaryKey());
+        }
         log.info(
                 "Finish apply schema change for table {} sub-writer {} ({})",
                 dispatchTarget.getSinkIdentifier().getTableIdentifier(),

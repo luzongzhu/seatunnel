@@ -167,8 +167,8 @@ public class FieldRenameTransformTest {
                                                 .collect(Collectors.toList())));
         Assertions.assertEquals("F4", outputAddEvent.getColumn().getName());
         Assertions.assertEquals("F4", outputModifyEvent.getColumn().getName());
-        Assertions.assertEquals("f4", outputChangeEvent.getOldColumn());
-        Assertions.assertEquals("f5", outputChangeEvent.getColumn().getName());
+        Assertions.assertEquals("F4", outputChangeEvent.getOldColumn());
+        Assertions.assertEquals("F5", outputChangeEvent.getColumn().getName());
         Assertions.assertEquals("F5", outputDropEvent.getColumn());
 
         config = new FieldRenameConfig().setPrefix("p-").setSuffix("-s");
@@ -199,8 +199,8 @@ public class FieldRenameTransformTest {
                                                 .collect(Collectors.toList())));
         Assertions.assertEquals("p-f4-s", outputAddEvent.getColumn().getName());
         Assertions.assertEquals("p-f4-s", outputModifyEvent.getColumn().getName());
-        Assertions.assertEquals("f4", outputChangeEvent.getOldColumn());
-        Assertions.assertEquals("f5", outputChangeEvent.getColumn().getName());
+        Assertions.assertEquals("p-f4-s", outputChangeEvent.getOldColumn());
+        Assertions.assertEquals("p-f5-s", outputChangeEvent.getColumn().getName());
         Assertions.assertEquals("p-f5-s", outputDropEvent.getColumn());
 
         config =

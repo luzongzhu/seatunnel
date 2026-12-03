@@ -68,6 +68,11 @@ public class IcebergWriterFactory {
     }
 
     public RecordWriter createWriter(TableSchema tableSchema) {
+        return createWriter(tableSchema, null);
+    }
+
+    /** 恢复事件已确认来源主键谱系时，使用该写入器独立的当前列名，保留共享配置。 */
+    public RecordWriter createWriter(TableSchema tableSchema, List<String> equalityKeyNames) {
         Table table;
         try {
             table = tableLoader.loadTable();
@@ -90,10 +95,15 @@ public class IcebergWriterFactory {
                     throw exception;
             }
         }
-        return new IcebergRecordWriter(table, this, config);
+        return new IcebergRecordWriter(table, this, config, equalityKeyNames);
     }
 
     public TaskWriter<Record> createTaskWriter(Table table, IcebergSinkConfig config) {
+        return createTaskWriter(table, config, null);
+    }
+
+    TaskWriter<Record> createTaskWriter(
+            Table table, IcebergSinkConfig config, Set<Integer> configuredEqualityFieldIds) {
         Map<String, String> tableProps = Maps.newHashMap(table.properties());
         tableProps.putAll(config.getWriteProps());
 
@@ -111,17 +121,10 @@ public class IcebergWriterFactory {
 
         // override the identifier fields if the config is set
         List<String> idCols = config.getPrimaryKeys();
-        if (!idCols.isEmpty()) {
-            identifierFieldIds =
-                    idCols.stream()
-                            .map(
-                                    colName ->
-                                            config.isCaseSensitive()
-                                                    ? table.schema()
-                                                            .caseInsensitiveFindField(colName)
-                                                            .fieldId()
-                                                    : table.schema().findField(colName).fieldId())
-                            .collect(toSet());
+        if (configuredEqualityFieldIds != null) {
+            identifierFieldIds = configuredEqualityFieldIds;
+        } else if (!idCols.isEmpty()) {
+            identifierFieldIds = resolveEqualityFieldIds(table, idCols);
         }
 
         if (!identifierFieldIds.isEmpty() || config.isUpsertModeEnabled()) {
@@ -207,6 +210,16 @@ public class IcebergWriterFactory {
             }
         }
         return writer;
+    }
+
+    Set<Integer> resolveEqualityFieldIds(Table table, List<String> columnNames) {
+        return columnNames.stream()
+                .map(
+                        name ->
+                                config.isCaseSensitive()
+                                        ? table.schema().caseInsensitiveFindField(name).fieldId()
+                                        : table.schema().findField(name).fieldId())
+                .collect(toSet());
     }
 
     /**

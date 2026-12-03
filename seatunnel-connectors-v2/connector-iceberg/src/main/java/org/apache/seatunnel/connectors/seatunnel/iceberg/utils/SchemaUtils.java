@@ -338,7 +338,8 @@ public class SchemaUtils {
         if (addColumns.isEmpty()
                 && modifyColumns.isEmpty()
                 && deleteColumns.isEmpty()
-                && changeColumns.isEmpty()) {
+                && changeColumns.isEmpty()
+                && wrapper.columnPositions().isEmpty()) {
             // no updates to apply
             log.info("Schema for table {} already up-to-date", table.name());
             return;
@@ -354,6 +355,15 @@ public class SchemaUtils {
         changeColumns.forEach(
                 changeColumn ->
                         updateSchema.renameColumn(changeColumn.oldName(), changeColumn.newName()));
+        wrapper.columnPositions()
+                .forEach(
+                        (name, afterColumn) -> {
+                            if (afterColumn == null) {
+                                updateSchema.moveFirst(name);
+                            } else {
+                                updateSchema.moveAfter(name, afterColumn);
+                            }
+                        });
         updateSchema.commit();
         log.info("Schema for table {} updated with new columns", table.name());
     }

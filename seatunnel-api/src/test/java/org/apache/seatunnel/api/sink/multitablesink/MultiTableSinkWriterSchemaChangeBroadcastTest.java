@@ -21,6 +21,7 @@ import org.apache.seatunnel.api.common.metrics.MetricsContext;
 import org.apache.seatunnel.api.event.DefaultEventProcessor;
 import org.apache.seatunnel.api.event.EventListener;
 import org.apache.seatunnel.api.event.EventType;
+import org.apache.seatunnel.api.options.MultiTableFailurePolicy;
 import org.apache.seatunnel.api.sink.SinkWriter;
 import org.apache.seatunnel.api.sink.SupportMultiTableSinkWriter;
 import org.apache.seatunnel.api.sink.SupportSchemaEvolutionSinkWriter;
@@ -29,6 +30,7 @@ import org.apache.seatunnel.api.table.catalog.TableIdentifier;
 import org.apache.seatunnel.api.table.catalog.TablePath;
 import org.apache.seatunnel.api.table.schema.event.SchemaChangeEvent;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
+import org.apache.seatunnel.common.constants.JobMode;
 
 import org.junit.jupiter.api.Test;
 
@@ -36,6 +38,7 @@ import java.io.IOException;
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -49,6 +52,7 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -57,6 +61,93 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * sub-writer and route the DDL through the same in-band queue workers as data rows.
  */
 public class MultiTableSinkWriterSchemaChangeBroadcastTest {
+
+    @Test
+    void failedPreDdlFlushIsolatesThePhysicalGroupAndKeepsOtherTablesWritable() throws Exception {
+        RecordingSinkWriter first = new RecordingSinkWriter(PHYSICAL_SINK_SHARED);
+        RecordingSinkWriter sibling = new RecordingSinkWriter(PHYSICAL_SINK_SHARED);
+        RecordingSinkWriter other = new RecordingSinkWriter(PHYSICAL_SINK_OTHER);
+        SinkIdentifier firstId = SinkIdentifier.of("dbA.users", 0),
+                siblingId = SinkIdentifier.of("dbB.users", 0),
+                otherId = SinkIdentifier.of("dbC.users", 0);
+        Map<SinkIdentifier, SinkWriter<SeaTunnelRow, ?, ?>> writers = new LinkedHashMap<>();
+        writers.put(firstId, first);
+        writers.put(siblingId, sibling);
+        writers.put(otherId, other);
+        Map<SinkIdentifier, SinkWriter.Context> contexts = buildContextMap(writers);
+        SinkContextProxy proxy = new SinkContextProxy(0, 1, contexts.get(firstId));
+        proxy.registerFlushAction(
+                () -> {
+                    throw new IOException("old batch failed");
+                });
+        contexts.put(firstId, proxy);
+        MultiTableSinkWriter coordinator =
+                new MultiTableSinkWriter(
+                        writers,
+                        1,
+                        contexts,
+                        MultiTableFailurePolicy.CONTINUE_OTHER_TABLES,
+                        JobMode.BATCH);
+        try {
+            coordinator.applySchemaChange(new TestSchemaChangeEvent(TablePath.of("dbA", "users")));
+            assertEquals(0, first.getInvocationCount());
+            assertEquals(0, sibling.getInvocationCount());
+            coordinator.applySchemaChange(new TestSchemaChangeEvent(TablePath.of("dbC", "users")));
+            assertEquals(1, other.getInvocationCount());
+        } finally {
+            IOException isolated = assertThrows(IOException.class, coordinator::close);
+            assertTrue(isolated.getMessage().contains("MULTI_TABLE_ISOLATED_FAILURE"));
+        }
+    }
+
+    @Test
+    void schemaChangeRefreshesHashRoutingWithNewPrimaryKeyPosition() throws Exception {
+        PrimaryKeyMovingWriter first = new PrimaryKeyMovingWriter();
+        PrimaryKeyMovingWriter second = new PrimaryKeyMovingWriter();
+        Map<SinkIdentifier, SinkWriter<SeaTunnelRow, ?, ?>> writers = new LinkedHashMap<>();
+        writers.put(SinkIdentifier.of("dbA.users", 0), first);
+        writers.put(SinkIdentifier.of("dbA.users", 1), second);
+        MultiTableSinkWriter coordinator =
+                new MultiTableSinkWriter(writers, 2, buildContextMap(writers));
+        try {
+            coordinator.applySchemaChange(new TestSchemaChangeEvent(TablePath.of("dbA", "users")));
+            SeaTunnelRow one = new SeaTunnelRow(new Object[] {0, 1});
+            one.setTableId("dbA.users");
+            SeaTunnelRow two = new SeaTunnelRow(new Object[] {1, 1});
+            two.setTableId("dbA.users");
+            coordinator.write(one);
+            coordinator.write(two);
+            coordinator.prepareCommit(1L);
+            assertEquals(2, second.rows.size());
+            assertEquals(0, first.rows.size());
+        } finally {
+            coordinator.close();
+        }
+    }
+
+    private static class PrimaryKeyMovingWriter extends RecordingSinkWriter {
+        private int keyIndex;
+        private final List<SeaTunnelRow> rows = new ArrayList<>();
+
+        private PrimaryKeyMovingWriter() {
+            super(PHYSICAL_SINK_SHARED);
+        }
+
+        @Override
+        public void applySchemaChange(SchemaChangeEvent event) {
+            keyIndex = 1;
+        }
+
+        @Override
+        public Optional<Integer> primaryKey() {
+            return Optional.of(keyIndex);
+        }
+
+        @Override
+        public void write(SeaTunnelRow row) {
+            rows.add(row);
+        }
+    }
 
     /** Shared physical sink used by the fan-out cases. */
     private static final String PHYSICAL_SINK_SHARED = "catalog.shared.users";
@@ -556,6 +647,11 @@ public class MultiTableSinkWriterSchemaChangeBroadcastTest {
         @Override
         public void applySchemaChange(SchemaChangeEvent event) {
             invocationCount.incrementAndGet();
+        }
+
+        @Override
+        public void applySchemaChangeToRuntime(SchemaChangeEvent event) {
+            applySchemaChange(event);
         }
 
         @Override

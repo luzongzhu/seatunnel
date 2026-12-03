@@ -28,6 +28,7 @@ import org.apache.seatunnel.api.table.schema.event.AlterTableColumnEvent;
 import org.apache.seatunnel.api.table.schema.event.AlterTableColumnsEvent;
 import org.apache.seatunnel.api.table.schema.event.AlterTableDropColumnEvent;
 import org.apache.seatunnel.api.table.schema.event.AlterTableModifyColumnEvent;
+import org.apache.seatunnel.api.table.schema.event.RestoreTableSchemaEvent;
 import org.apache.seatunnel.api.table.schema.event.SchemaChangeEvent;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.api.table.type.SeaTunnelRowType;
@@ -49,6 +50,7 @@ import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Set;
 
 @Slf4j
 public class IcebergRecordWriter implements RecordWriter {
@@ -58,18 +60,35 @@ public class IcebergRecordWriter implements RecordWriter {
     private volatile TaskWriter<Record> writer;
     private RowConverter recordConverter;
     private final IcebergWriterFactory writerFactory;
+    private final Set<Integer> configuredEqualityFieldIds;
 
     public IcebergRecordWriter(
             Table table, IcebergWriterFactory writerFactory, IcebergSinkConfig config) {
+        this(table, writerFactory, config, null);
+    }
+
+    IcebergRecordWriter(
+            Table table,
+            IcebergWriterFactory writerFactory,
+            IcebergSinkConfig config,
+            List<String> equalityKeyNames) {
         this.config = config;
         this.table = table;
         this.writerResults = Lists.newArrayList();
         this.recordConverter = new RowConverter(table, config);
         this.writerFactory = writerFactory;
+        List<String> keys = equalityKeyNames == null ? config.getPrimaryKeys() : equalityKeyNames;
+        // 列改名保持 Iceberg 字段 ID，不可在重建写入器时再次按旧配置列名绑定。
+        this.configuredEqualityFieldIds =
+                config.isTableSchemaEvolutionEnabled() && !keys.isEmpty()
+                        ? writerFactory.resolveEqualityFieldIds(table, keys)
+                        : null;
     }
 
     private TaskWriter<Record> createTaskWriter() {
-        return writerFactory.createTaskWriter(table, config);
+        return configuredEqualityFieldIds == null
+                ? writerFactory.createTaskWriter(table, config)
+                : writerFactory.createTaskWriter(table, config, configuredEqualityFieldIds);
     }
 
     @Override
@@ -96,6 +115,13 @@ public class IcebergRecordWriter implements RecordWriter {
     @Override
     public void applySchemaChange(SeaTunnelRowType afterRowType, SchemaChangeEvent event) {
         log.info("Apply schema change start. Event type: {}", event.getEventType());
+        if (event instanceof RestoreTableSchemaEvent) {
+            // 恢复仅刷新运行态写入器，不重放外部 DDL；稳定 equality 字段 ID 保持原绑定。
+            flush();
+            table.refresh();
+            resetWriter();
+            return;
+        }
         SchemaChangeWrapper updates = new SchemaChangeWrapper();
         // get the latest schema in case another process updated it
         table.refresh();
@@ -117,6 +143,8 @@ public class IcebergRecordWriter implements RecordWriter {
             Column column = addColumnEvent.getColumn();
             Type columnType = SchemaUtils.toIcebergType(column.getDataType());
             updates.addColumn(null, column.getName(), columnType);
+            updates.moveColumn(
+                    column.getName(), addColumnEvent.isFirst(), addColumnEvent.getAfterColumn());
         } else if (event instanceof AlterTableModifyColumnEvent) {
             AlterTableModifyColumnEvent modifyColumnEvent = (AlterTableModifyColumnEvent) event;
             Column column = modifyColumnEvent.getColumn();
@@ -129,6 +157,10 @@ public class IcebergRecordWriter implements RecordWriter {
                         column.getName(),
                         columnType);
             }
+            updates.moveColumn(
+                    column.getName(),
+                    modifyColumnEvent.isFirst(),
+                    modifyColumnEvent.getAfterColumn());
         } else if (event instanceof AlterTableChangeColumnEvent) {
             // rename
             AlterTableChangeColumnEvent changeColumnEvent = (AlterTableChangeColumnEvent) event;
@@ -137,6 +169,13 @@ public class IcebergRecordWriter implements RecordWriter {
                     changeColumnEvent.getColumn(),
                     changeColumnEvent.getOldColumn(),
                     updates);
+            // Iceberg 的同一次 UpdateSchema 仍按改名前列名解析列 ID；重放时则使用已改名列。
+            String positionName =
+                    schema.findField(changeColumnEvent.getOldColumn()) != null
+                            ? changeColumnEvent.getOldColumn()
+                            : changeColumnEvent.getColumn().getName();
+            updates.moveColumn(
+                    positionName, changeColumnEvent.isFirst(), changeColumnEvent.getAfterColumn());
         }
         if (!updates.empty()) {
             applySchemaUpdate(updates);
