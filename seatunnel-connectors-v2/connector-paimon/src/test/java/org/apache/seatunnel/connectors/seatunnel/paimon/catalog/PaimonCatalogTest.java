@@ -41,9 +41,11 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import lombok.extern.slf4j.Slf4j;
 
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -52,6 +54,8 @@ import java.util.Map;
 
 @Slf4j
 public class PaimonCatalogTest {
+
+    @TempDir private Path temporaryFolder;
 
     private PaimonCatalog paimonCatalog;
     private TableSchema.Builder schemaBuilder;
@@ -62,7 +66,7 @@ public class PaimonCatalogTest {
     @BeforeEach
     public void before() {
         Map<String, Object> properties = new HashMap<>();
-        properties.put("warehouse", "/tmp/paimon");
+        properties.put("warehouse", temporaryFolder.toUri().toString());
         properties.put("plugin_name", "Paimon");
         properties.put("database", DATABASE_NAME);
         properties.put("table", TABLE_NAME);
@@ -255,7 +259,8 @@ public class PaimonCatalogTest {
                                         .contains(
                                                 PaimonConnectorErrorCode
                                                         .WRITE_PROPS_BUCKET_KEY_ERROR
-                                                        .getCode()));
+                                                        .getCode()),
+                                e.toString() + "; cause=" + e.getCause());
                         throw e;
                     }
                 });

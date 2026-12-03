@@ -17,7 +17,9 @@
 
 package org.apache.seatunnel.connectors.seatunnel.paimon.source.converter;
 
+import org.apache.paimon.data.BinaryString;
 import org.apache.paimon.data.Decimal;
+import org.apache.paimon.data.GenericRow;
 import org.apache.paimon.data.Timestamp;
 import org.apache.paimon.predicate.Predicate;
 import org.apache.paimon.predicate.PredicateBuilder;
@@ -54,6 +56,7 @@ import java.util.Map;
 import static org.apache.seatunnel.connectors.seatunnel.paimon.source.converter.SqlToPaimonPredicateConverter.convertToPlainSelect;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -117,8 +120,8 @@ public class SqlToPaimonConverterTest {
         // Validate each part of the predicate
         Predicate expectedPredicate =
                 PredicateBuilder.and(
-                        builder.equal(0, "a"),
-                        builder.equal(1, "test"),
+                        builder.equal(0, BinaryString.fromString("a")),
+                        builder.equal(1, BinaryString.fromString("test")),
                         builder.equal(2, true),
                         builder.equal(4, Decimal.fromBigDecimal(new BigDecimal("123.45"), 10, 2)),
                         builder.equal(5, (byte) 1),
@@ -135,7 +138,31 @@ public class SqlToPaimonConverterTest {
                         builder.equal(
                                 13, DateTimeUtils.toInternal(LocalTime.parse("12:00:00.123"))));
 
-        assertEquals(expectedPredicate.toString(), predicate.toString());
+        // AND子条件允许重排，验证每列匹配结果，不依赖原生优化器的字符串布局。
+        Object[] values = {
+            BinaryString.fromString("a"),
+            BinaryString.fromString("test"),
+            true,
+            null,
+            Decimal.fromBigDecimal(new BigDecimal("123.45"), 10, 2),
+            (byte) 1,
+            (short) 2,
+            3,
+            4L,
+            5.5f,
+            6.6d,
+            DateTimeUtils.toInternal(LocalDate.parse("2022-01-01")),
+            Timestamp.fromLocalDateTime(LocalDateTime.parse("2022-01-01T12:00:00.123")),
+            DateTimeUtils.toInternal(LocalTime.parse("12:00:00.123"))
+        };
+        assertTrue(expectedPredicate.test(GenericRow.of(values)));
+        assertTrue(predicate.test(GenericRow.of(values)));
+        for (int i = 0; i < values.length; i++) {
+            if (i == 3) continue;
+            Object[] different = values.clone();
+            different[i] = null;
+            assertFalse(predicate.test(GenericRow.of(different)), "条件不能丢失：" + fieldNames[i]);
+        }
     }
 
     @Test

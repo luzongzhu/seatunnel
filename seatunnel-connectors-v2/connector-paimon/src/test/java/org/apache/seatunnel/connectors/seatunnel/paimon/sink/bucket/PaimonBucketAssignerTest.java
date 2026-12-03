@@ -33,7 +33,9 @@ import org.apache.paimon.types.DataTypes;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
+import java.nio.file.Path;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -41,20 +43,16 @@ import java.util.stream.Collectors;
 
 public class PaimonBucketAssignerTest {
 
+    @TempDir private Path temporaryFolder;
+
     private Table table;
     private static final String TABLE_NAME = "default_table";
     private static final String DATABASE_NAME = "default_database";
 
     @BeforeEach
     public void before() throws Exception {
-        boolean isWindows =
-                System.getProperties().getProperty("os.name").toUpperCase().contains("WINDOWS");
         Options options = new Options();
-        if (isWindows) {
-            options.set("warehouse", "C:/Users/" + System.getProperty("user.name") + "/tmp/paimon");
-        } else {
-            options.set("warehouse", "file:///tmp/paimon");
-        }
+        options.set("warehouse", temporaryFolder.toUri().toString());
         Catalog catalog = CatalogFactory.createCatalog(CatalogContext.create(options));
         catalog.createDatabase(DATABASE_NAME, true);
         Identifier identifier = Identifier.create(DATABASE_NAME, TABLE_NAME);

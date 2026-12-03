@@ -25,6 +25,7 @@ import org.apache.seatunnel.api.serialization.Serializer;
 import org.apache.seatunnel.api.sink.SinkWriter;
 import org.apache.seatunnel.api.table.catalog.CatalogTable;
 import org.apache.seatunnel.api.table.catalog.PhysicalColumn;
+import org.apache.seatunnel.api.table.catalog.PrimaryKey;
 import org.apache.seatunnel.api.table.catalog.TableIdentifier;
 import org.apache.seatunnel.api.table.catalog.TablePath;
 import org.apache.seatunnel.api.table.catalog.TableSchema;
@@ -33,6 +34,9 @@ import org.apache.seatunnel.api.table.type.BasicType;
 import org.apache.seatunnel.api.table.type.DecimalType;
 import org.apache.seatunnel.api.table.type.LocalTimeType;
 import org.apache.seatunnel.api.table.type.MapType;
+import org.apache.seatunnel.api.table.type.PrimitiveByteArrayType;
+import org.apache.seatunnel.api.table.type.RowKind;
+import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.common.constants.JobMode;
 import org.apache.seatunnel.connectors.seatunnel.paimon.catalog.PaimonCatalog;
 import org.apache.seatunnel.connectors.seatunnel.paimon.config.PaimonHadoopConfiguration;
@@ -43,21 +47,28 @@ import org.apache.seatunnel.connectors.seatunnel.paimon.sink.bucket.PaimonBucket
 import org.apache.seatunnel.connectors.seatunnel.paimon.sink.state.PaimonSinkState;
 
 import org.apache.paimon.data.BinaryRow;
+import org.apache.paimon.data.InternalRow;
+import org.apache.paimon.data.serializer.InternalRowSerializer;
 import org.apache.paimon.index.IndexFileMeta;
 import org.apache.paimon.io.CompactIncrement;
 import org.apache.paimon.io.DataFileMeta;
 import org.apache.paimon.io.DataIncrement;
-import org.apache.paimon.io.IndexIncrement;
 import org.apache.paimon.manifest.FileSource;
+import org.apache.paimon.reader.RecordReader;
 import org.apache.paimon.stats.SimpleStats;
+import org.apache.paimon.table.FileStoreTable;
 import org.apache.paimon.table.sink.CommitMessage;
 import org.apache.paimon.table.sink.CommitMessageImpl;
+import org.apache.paimon.table.source.ReadBuilder;
+import org.apache.paimon.table.source.TableScan;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -67,6 +78,8 @@ import java.util.Map;
 import java.util.UUID;
 
 public class PaimonWriteTest {
+
+    @TempDir private Path temporaryFolder;
 
     private PaimonCatalog paimonCatalog;
     private TableSchema.Builder schemaBuilder;
@@ -82,7 +95,7 @@ public class PaimonWriteTest {
     public void before() {
 
         Map<String, Object> properties = new HashMap<>();
-        properties.put("warehouse", "/tmp/paimon");
+        properties.put("warehouse", temporaryFolder.toUri().toString());
         properties.put("plugin_name", "Paimon");
         properties.put("database", DATABASE_NAME);
         properties.put("table", TABLE_NAME);
@@ -250,6 +263,103 @@ public class PaimonWriteTest {
     }
 
     @Test
+    void testCheckpointRecoveryCommitsInsertUpdateAndDelete() throws Exception {
+        TablePath path = TablePath.of(DATABASE_NAME, "checkpoint_recovery");
+        Map<String, Object> options = new HashMap<>();
+        options.put("warehouse", temporaryFolder.toUri().toString());
+        options.put("database", DATABASE_NAME);
+        options.put("table", path.getTableName());
+        options.put(
+                "paimon.table.write-props",
+                Map.of("bucket", "1", "file.format", "avro", "write-only", "true"));
+        ReadonlyConfig config = ReadonlyConfig.fromMap(options);
+        TableSchema schema =
+                TableSchema.builder()
+                        .column(
+                                PhysicalColumn.of(
+                                        "id", BasicType.INT_TYPE, (Long) null, false, null, null))
+                        .column(
+                                PhysicalColumn.of(
+                                        "payload",
+                                        PrimitiveByteArrayType.INSTANCE,
+                                        (Long) null,
+                                        true,
+                                        null,
+                                        null))
+                        .column(
+                                PhysicalColumn.of(
+                                        "quantity",
+                                        BasicType.INT_TYPE,
+                                        (Long) null,
+                                        true,
+                                        null,
+                                        null))
+                        .primaryKey(PrimaryKey.of("pk", Collections.singletonList("id")))
+                        .build();
+        CatalogTable catalogTable =
+                CatalogTable.of(
+                        TableIdentifier.of(CATALOG_NAME, DATABASE_NAME, path.getTableName()),
+                        schema,
+                        new HashMap<>(),
+                        new ArrayList<>(),
+                        null);
+        paimonCatalog.createTable(path, catalogTable, false);
+        PaimonSink sink = new PaimonSink(config, catalogTable);
+        Serializer<PaimonSinkState> serializer = sink.getWriterStateSerializer().get();
+        JobContext job = new JobContext();
+        job.setJobMode(JobMode.STREAMING);
+        paimonSinkWriter = recoveryWriter(config, catalogTable, job, Collections.emptyList());
+        RowKind[] kinds = {RowKind.INSERT, RowKind.UPDATE_AFTER, RowKind.DELETE};
+        for (int i = 0; i < kinds.length; i++) {
+            byte[] payload = {(byte) i, 0, -1};
+            SeaTunnelRow row = new SeaTunnelRow(new Object[] {1, payload, 10 + i});
+            row.setRowKind(kinds[i]);
+            paimonSinkWriter.write(row);
+            long checkpoint = i + 1;
+            paimonSinkWriter.prepareCommit(checkpoint);
+            PaimonSinkState state =
+                    serializer.deserialize(
+                            serializer.serialize(
+                                    paimonSinkWriter.snapshotState(checkpoint).get(0)));
+            Assertions.assertFalse(state.getCommitTables().isEmpty());
+            paimonSinkWriter.close();
+            paimonSinkWriter =
+                    recoveryWriter(config, catalogTable, job, Collections.singletonList(state));
+            FileStoreTable table = (FileStoreTable) paimonCatalog.getPaimonTable(path);
+            ReadBuilder read = table.newReadBuilder();
+            TableScan.Plan plan = read.newScan().plan();
+            List<InternalRow> rows = new ArrayList<>();
+            InternalRowSerializer rowSerializer = new InternalRowSerializer(table.rowType());
+            try (RecordReader<InternalRow> reader = read.newRead().createReader(plan)) {
+                reader.forEachRemaining(value -> rows.add(rowSerializer.copy(value)));
+            }
+            Assertions.assertEquals(kinds[i] == RowKind.DELETE ? 0 : 1, rows.size());
+            if (!rows.isEmpty()) {
+                Assertions.assertArrayEquals(payload, rows.get(0).getBinary(1));
+                Assertions.assertEquals(10 + i, rows.get(0).getInt(2));
+            }
+        }
+    }
+
+    private PaimonSinkWriter recoveryWriter(
+            ReadonlyConfig config,
+            CatalogTable table,
+            JobContext job,
+            List<PaimonSinkState> states) {
+        return new PaimonSinkWriter(
+                context,
+                config,
+                table,
+                paimonCatalog.getPaimonTable(table.getTablePath()),
+                commitUser,
+                states,
+                job,
+                new PaimonSinkConfig(config),
+                new PaimonHadoopConfiguration(),
+                new PaimonBucketAssignerFactory());
+    }
+
+    @Test
     void testWriterStateSerializerPreservesDataFiles() throws Exception {
         CommitMessageImpl message = dataCommitMessage("partition-a", 1, "data");
         Assertions.assertFalse(message.isEmpty());
@@ -279,13 +389,17 @@ public class PaimonWriteTest {
                         BinaryRow.EMPTY_ROW,
                         0,
                         null,
-                        DataIncrement.emptyIncrement(),
-                        CompactIncrement.emptyIncrement(),
-                        new IndexIncrement(
+                        new DataIncrement(
+                                Collections.emptyList(),
+                                Collections.emptyList(),
+                                Collections.emptyList(),
                                 Collections.singletonList(
-                                        new IndexFileMeta("hash", "new.index", 128L, 10L)),
+                                        new IndexFileMeta(
+                                                "hash", "new.index", 128L, 10L, null, null, null)),
                                 Collections.singletonList(
-                                        new IndexFileMeta("hash", "old.index", 64L, 5L))));
+                                        new IndexFileMeta(
+                                                "hash", "old.index", 64L, 5L, null, null, null))),
+                        CompactIncrement.emptyIncrement());
         Assertions.assertFalse(message.isEmpty());
         assertWriterStateRoundTrip(Collections.singletonList(message), 44L);
     }
@@ -336,7 +450,6 @@ public class PaimonWriteTest {
             Assertions.assertEquals(expected.totalBuckets(), actual.totalBuckets());
             Assertions.assertEquals(expected.newFilesIncrement(), actual.newFilesIncrement());
             Assertions.assertEquals(expected.compactIncrement(), actual.compactIncrement());
-            Assertions.assertEquals(expected.indexIncrement(), actual.indexIncrement());
         }
         return restored;
     }
@@ -366,6 +479,8 @@ public class PaimonWriteTest {
                 null,
                 FileSource.APPEND,
                 Collections.emptyList(),
+                null,
+                null,
                 null);
     }
 
@@ -403,7 +518,7 @@ public class PaimonWriteTest {
         Assertions.assertTrue(paimonSinkWriter.waitCompaction());
 
         Map<String, Object> properties = new HashMap<>();
-        properties.put("warehouse", "/tmp/paimon");
+        properties.put("warehouse", temporaryFolder.toUri().toString());
         properties.put("plugin_name", "Paimon");
         properties.put("database", DATABASE_NAME);
         properties.put("table", TABLE_NAME);
@@ -441,7 +556,8 @@ public class PaimonWriteTest {
     }
 
     @AfterEach
-    public void after() {
+    public void after() throws Exception {
+        if (paimonSinkWriter != null) paimonSinkWriter.close();
         paimonCatalog.dropDatabase(TablePath.of(DATABASE_NAME, TABLE_NAME), false);
         paimonCatalog.close();
     }

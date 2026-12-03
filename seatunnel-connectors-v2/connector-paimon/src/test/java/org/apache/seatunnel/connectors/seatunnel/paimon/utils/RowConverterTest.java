@@ -61,6 +61,8 @@ import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
@@ -212,7 +214,7 @@ public class RowConverterTest {
         binaryRowWriter.writeDouble(5, doubleNum);
         binaryRowWriter.writeDecimal(6, Decimal.fromBigDecimal(decimal, 30, 8), 30);
         binaryRowWriter.writeString(7, BinaryString.fromString(string));
-        binaryRowWriter.writeBinary(8, bytes);
+        binaryRowWriter.writeBinary(8, bytes, 0, bytes.length);
         binaryRowWriter.writeBoolean(9, booleanValue);
         binaryRowWriter.writeInt(10, DateTimeUtils.toInternal(date));
         binaryRowWriter.writeTimestamp(11, Timestamp.fromLocalDateTime(timestamp), 6);
@@ -645,6 +647,54 @@ public class RowConverterTest {
         return RowType.of(
                 new DataType[] {DataTypes.BIGINT(), buyerType, DataTypes.DECIMAL(10, 2)},
                 new String[] {"order_id", "buyer", "amount"});
+    }
+
+    @Test
+    public void timestampCanWriteToPaimonLocalZonedTimestamp() {
+        LocalDateTime importTime = LocalDateTime.of(2026, 8, 7, 1, 47, 10, 123456000);
+        SeaTunnelRowType sourceType =
+                new SeaTunnelRowType(
+                        new String[] {"fdop_import_time"},
+                        new SeaTunnelDataType<?>[] {LocalTimeType.LOCAL_DATE_TIME_TYPE});
+        TableSchema schema =
+                tableSchema(
+                        RowType.of(
+                                new DataType[] {DataTypes.TIMESTAMP_WITH_LOCAL_TIME_ZONE(6)},
+                                new String[] {"fdop_import_time"}));
+        InternalRow converted =
+                RowConverter.reconvert(
+                        new SeaTunnelRow(new Object[] {importTime}), sourceType, schema);
+        Assertions.assertEquals(
+                Timestamp.fromLocalDateTime(importTime), converted.getTimestamp(0, 6));
+        Assertions.assertEquals(
+                DataTypes.TIMESTAMP_WITH_LOCAL_TIME_ZONE(6),
+                RowTypeConverter.reconvert(sourceType, schema).getTypeAt(0));
+        Assertions.assertEquals(
+                importTime, RowConverter.convert(converted, sourceType, schema).getField(0));
+    }
+
+    @Test
+    public void offsetTimestampPreservesInstantAndSubmillisecondPrecision() {
+        RowType paimonType =
+                RowType.of(
+                        new DataType[] {DataTypes.TIMESTAMP_WITH_LOCAL_TIME_ZONE(9)},
+                        new String[] {"event_time"});
+        TableSchema schema = tableSchema(paimonType);
+        SeaTunnelRowType sourceType = RowTypeConverter.convert(paimonType, null);
+        Assertions.assertEquals(LocalTimeType.OFFSET_DATE_TIME_TYPE, sourceType.getFieldType(0));
+        for (String text :
+                Arrays.asList(
+                        "2026-12-03T10:11:12.123456789+08:00", "1969-12-31T23:59:59.999999999Z")) {
+            OffsetDateTime value = OffsetDateTime.parse(text);
+            InternalRow converted =
+                    RowConverter.reconvert(
+                            new SeaTunnelRow(new Object[] {value}), sourceType, schema);
+            OffsetDateTime restored =
+                    (OffsetDateTime)
+                            RowConverter.convert(converted, sourceType, schema).getField(0);
+            Assertions.assertEquals(value.toInstant(), restored.toInstant());
+            Assertions.assertEquals(ZoneOffset.UTC, restored.getOffset());
+        }
     }
 
     private static TableSchema tableSchema(RowType rowType) {

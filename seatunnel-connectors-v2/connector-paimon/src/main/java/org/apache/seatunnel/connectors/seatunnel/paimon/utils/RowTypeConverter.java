@@ -224,7 +224,12 @@ public class RowTypeConverter {
             DataTypeRoot typeRoot = dataType.getTypeRoot();
             if (typeRoot.equals(DataTypeRoot.TIMESTAMP_WITHOUT_TIME_ZONE)) {
                 DataField dataField = SchemaUtil.getDataField(fields, fieldName);
-                dataType = new TimestampType(((TimestampType) dataField.type()).getPrecision());
+                int precision = timestampPrecision(dataField.type());
+                // 保留2.3.13既有的普通时间戳写入LTZ列兼容，不改变目标物理类型。
+                dataType =
+                        dataField.type() instanceof LocalZonedTimestampType
+                                ? DataTypes.TIMESTAMP_WITH_LOCAL_TIME_ZONE(precision)
+                                : DataTypes.TIMESTAMP(precision);
             } else if (typeRoot.equals(DataTypeRoot.TIMESTAMP_WITH_LOCAL_TIME_ZONE)) {
                 DataField dataField = SchemaUtil.getDataField(fields, fieldName);
                 dataType =
@@ -239,6 +244,16 @@ public class RowTypeConverter {
             dataFields[i] = dataField;
         }
         return DataTypes.ROW(dataFields);
+    }
+
+    static int timestampPrecision(DataType dataType) {
+        if (dataType instanceof TimestampType) {
+            return ((TimestampType) dataType).getPrecision();
+        }
+        if (dataType instanceof LocalZonedTimestampType) {
+            return ((LocalZonedTimestampType) dataType).getPrecision();
+        }
+        throw new IllegalArgumentException("Expected a Paimon timestamp type but got " + dataType);
     }
 
     /**

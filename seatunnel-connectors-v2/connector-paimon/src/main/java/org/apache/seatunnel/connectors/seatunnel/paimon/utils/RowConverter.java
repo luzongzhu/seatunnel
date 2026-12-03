@@ -48,6 +48,7 @@ import org.apache.paimon.data.serializer.InternalRowSerializer;
 import org.apache.paimon.schema.TableSchema;
 import org.apache.paimon.types.DataField;
 import org.apache.paimon.types.DataType;
+import org.apache.paimon.types.DataTypeRoot;
 import org.apache.paimon.types.DataTypes;
 import org.apache.paimon.types.LocalZonedTimestampType;
 import org.apache.paimon.types.RowType;
@@ -308,7 +309,8 @@ public class RowConverter {
                                     .filter(dataField -> dataField.name().equals(fieldName))
                                     .findFirst();
                     if (precisionOptional.isPresent()) {
-                        precision = ((TimestampType) precisionOptional.get().type()).getPrecision();
+                        precision =
+                                RowTypeConverter.timestampPrecision(precisionOptional.get().type());
                     }
                     Timestamp timestamp = rowData.getTimestamp(i, precision);
                     objects[i] = timestamp.toLocalDateTime();
@@ -327,9 +329,7 @@ public class RowConverter {
                                         .getPrecision();
                     }
                     Timestamp tzTimestamp = rowData.getTimestamp(i, tzPrecision);
-                    objects[i] =
-                            Instant.ofEpochMilli(tzTimestamp.getMillisecond())
-                                    .atOffset(ZoneOffset.UTC);
+                    objects[i] = tzTimestamp.toInstant().atOffset(ZoneOffset.UTC);
                     break;
                 case ARRAY:
                     InternalArray paimonArray = rowData.getArray(i);
@@ -456,7 +456,8 @@ public class RowConverter {
                     binaryWriter.writeString(i, BinaryString.fromString((String) fieldValue));
                     break;
                 case BYTES:
-                    binaryWriter.writeBinary(i, (byte[]) fieldValue);
+                    byte[] bytes = (byte[]) fieldValue;
+                    binaryWriter.writeBinary(i, bytes, 0, bytes.length);
                     break;
                 case BOOLEAN:
                     binaryWriter.writeBoolean(i, (Boolean) fieldValue);
@@ -468,7 +469,7 @@ public class RowConverter {
                     break;
                 case TIMESTAMP:
                     DataField dataField = SchemaUtil.getDataField(sinkFields, fieldName);
-                    int precision = ((TimestampType) dataField.type()).getPrecision();
+                    int precision = RowTypeConverter.timestampPrecision(dataField.type());
                     LocalDateTime datetime = (LocalDateTime) fieldValue;
                     binaryWriter.writeTimestamp(
                             i, Timestamp.fromLocalDateTime(datetime), precision);
@@ -559,7 +560,12 @@ public class RowConverter {
                 RowTypeConverter.reconvert(sourceFieldName, seaTunnelRowType.getFieldType(i));
         DataField exceptDataField = new DataField(i, sourceFieldName, exceptDataType);
         DataType sinkDataType = sinkDataField.type();
-        if (!exceptDataType.getTypeRoot().equals(sinkDataType.getTypeRoot())
+        boolean timestampCompatibility =
+                exceptDataType.getTypeRoot() == DataTypeRoot.TIMESTAMP_WITHOUT_TIME_ZONE
+                        && sinkDataType.getTypeRoot()
+                                == DataTypeRoot.TIMESTAMP_WITH_LOCAL_TIME_ZONE;
+        if ((!exceptDataType.getTypeRoot().equals(sinkDataType.getTypeRoot())
+                        && !timestampCompatibility)
                 || !StringUtils.equals(sourceFieldName, sinkDataField.name())) {
             throw CommonError.writeRowErrorWithSchemaIncompatibleSchema(
                     PaimonBaseOptions.CONNECTOR_IDENTITY,

@@ -194,6 +194,9 @@ public class PaimonSinkWithSchemaEvolutionIT extends AbstractPaimonIT implements
                 });
         verifyJobStatus(container, jobId);
 
+        // 先核对恢复后的已提交数据，再继续DDL，避免后续写入掩盖状态恢复丢行。
+        verifySchemaAndData(container, idRangesWithFiledProjection1);
+
         // Case 2: Drop columns with data at same time
         shopDatabase.setTemplateName("drop_columns").createAndInitialize();
         List<ImmutableTriple<String[], Integer, Integer>> idRangesWithFiledProjection2 =

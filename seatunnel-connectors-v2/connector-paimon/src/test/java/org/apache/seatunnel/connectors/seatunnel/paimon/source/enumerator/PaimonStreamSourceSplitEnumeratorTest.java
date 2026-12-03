@@ -33,6 +33,7 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedList;
 import java.util.Map;
+import java.util.OptionalLong;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
@@ -149,6 +150,11 @@ class PaimonStreamSourceSplitEnumeratorTest {
                     @Override
                     public long rowCount() {
                         return 1L;
+                    }
+
+                    @Override
+                    public OptionalLong mergedRowCount() {
+                        return OptionalLong.of(1L);
                     }
 
                     @Override

@@ -22,6 +22,11 @@ Apache Paimon数据连接器。支持cdc写以及自动建表。
 | 2.3.4             | 0.6-SNAPSHOT     |
 | 2.3.5  -  2.3.11  | 0.7.0-incubating |
 | 2.3.12  - 2.3.13  | 1.1.1            |
+| 3.1.x（本分支定制） | 1.4.1            |
+
+本分支的 Source/Sink 同步使用 Paimon Bundle 与 S3 实现 1.4.1。升级须重建完整 Connector 并同时更新 Server/Worker，不要只替换外置 Bundle，也不要与旧 Paimon JAR 混装。配置项及现有桶模式支持范围保持；升级前保留旧镜像和保存点，在对应 Catalog、文件格式与文件系统中验证恢复和后续提交。表格式兼容不等于所有引擎状态已完成跨版本验收。
+
+保留2.3.13的普通`LocalDateTime`写入已有`TIMESTAMP WITH LOCAL TIME ZONE`列的行值兼容，不隐式调整时区或目标物理类型。原生`TIMESTAMP_TZ`继续按`OffsetDateTime`的时间点写入，读取返回UTC并保留小数秒精度。DDL仍禁止在普通时间戳与LTZ类型之间互相修改；行值兼容不等于支持跨时区语义的结构演进。S3的外部`lib/`依赖设计和既有打包过滤保持。
 
 ### 从 0.7 版本升级到 1.1.1 版本的注意事项
 

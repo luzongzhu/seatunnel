@@ -22,6 +22,7 @@ import org.apache.paimon.types.DecimalType;
 import org.apache.paimon.types.DoubleType;
 import org.apache.paimon.types.FloatType;
 import org.apache.paimon.types.IntType;
+import org.apache.paimon.types.LocalZonedTimestampType;
 import org.apache.paimon.types.SmallIntType;
 import org.apache.paimon.types.TimeType;
 import org.apache.paimon.types.TimestampType;
@@ -46,6 +47,18 @@ public class UpdatedDataFieldsTest {
         convertAction = UpdatedDataFields.canConvert(oldVarchar, intType);
 
         Assertions.assertEquals(UpdatedDataFields.ConvertAction.EXCEPTION, convertAction);
+    }
+
+    @Test
+    public void testCannotAlterTimestampZoneSemantics() {
+        TimestampType timestamp = new TimestampType(true, 6);
+        LocalZonedTimestampType localZoned = new LocalZonedTimestampType(true, 6);
+        Assertions.assertEquals(
+                UpdatedDataFields.ConvertAction.EXCEPTION,
+                UpdatedDataFields.canConvert(timestamp, localZoned));
+        Assertions.assertEquals(
+                UpdatedDataFields.ConvertAction.EXCEPTION,
+                UpdatedDataFields.canConvert(localZoned, timestamp));
     }
 
     @Test

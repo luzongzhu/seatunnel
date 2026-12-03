@@ -37,6 +37,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import lombok.extern.slf4j.Slf4j;
 
@@ -53,13 +54,13 @@ public class PaimonWithCommentTest {
     private final String CATALOG_NAME = "paimon_catalog";
     private final String DATABASE_NAME = "default";
     private final String TABLE_NAME = "test_with_comment";
-    private final String warehousePath = "/tmp/paimon";
+    @TempDir private java.nio.file.Path temporaryFolder;
     private Catalog catalog;
 
     @BeforeEach
     public void before() {
         Map<String, Object> properties = new HashMap<>();
-        properties.put("warehouse", warehousePath);
+        properties.put("warehouse", temporaryFolder.toUri().toString());
         properties.put("plugin_name", "Paimon");
         properties.put("database", DATABASE_NAME);
         properties.put("table", TABLE_NAME);
@@ -67,7 +68,7 @@ public class PaimonWithCommentTest {
         writeProps.put("bucket", "1");
         properties.put("paimon.table.write-props", writeProps);
         ReadonlyConfig config = ReadonlyConfig.fromMap(properties);
-        CatalogContext catalogContext = CatalogContext.create(new Path(warehousePath));
+        CatalogContext catalogContext = CatalogContext.create(new Path(temporaryFolder.toUri()));
         catalog = CatalogFactory.createCatalog(catalogContext);
         paimonCatalog = new PaimonCatalog(CATALOG_NAME, config);
         paimonCatalog.open();

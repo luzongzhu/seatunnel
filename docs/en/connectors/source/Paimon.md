@@ -22,6 +22,9 @@ Read data from Apache Paimon.
 | 2.3.4             | 0.6-SNAPSHOT     |
 | 2.3.5  -  2.3.11  | 0.7.0-incubating |
 | 2.3.12  - 2.3.13  | 1.1.1            |
+| 3.1.x（本分支定制） | 1.4.1            |
+
+本分支与 Sink 共用 Paimon Bundle 与 S3 实现 1.4.1。升级须重建完整 Connector 并同时更新 Server/Worker，移除重复的旧版本 Paimon 实现。已有 Source 配置及快照/分片状态入口保留；升级前在实际 Catalog 和文件系统上核对读取、检查点及恢复，不以能打开表代替完整恢复验收。
 
 ### Key Considerations for Upgrading Paimon from `0.7.0-incubating` to `1.1.1`
 

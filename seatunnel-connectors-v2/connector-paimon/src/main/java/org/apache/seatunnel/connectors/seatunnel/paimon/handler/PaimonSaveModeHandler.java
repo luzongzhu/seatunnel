@@ -30,9 +30,9 @@ import org.apache.seatunnel.connectors.seatunnel.paimon.exception.PaimonConnecto
 import org.apache.seatunnel.connectors.seatunnel.paimon.exception.PaimonConnectorException;
 import org.apache.seatunnel.connectors.seatunnel.paimon.sink.SupportLoadTable;
 
+import org.apache.paimon.catalog.Identifier;
 import org.apache.paimon.table.FileStoreTable;
 import org.apache.paimon.table.Table;
-import org.apache.paimon.utils.BranchManager;
 
 public class PaimonSaveModeHandler extends DefaultSaveModeHandler {
 
@@ -85,7 +85,7 @@ public class PaimonSaveModeHandler extends DefaultSaveModeHandler {
 
     private boolean isNonMainBranch() {
         return StringUtils.isNotEmpty(branch)
-                && !BranchManager.DEFAULT_MAIN_BRANCH.equalsIgnoreCase(branch);
+                && !Identifier.DEFAULT_MAIN_BRANCH.equalsIgnoreCase(branch);
     }
 
     private void checkBranchSaveMode() {

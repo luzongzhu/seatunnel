@@ -41,7 +41,6 @@ import org.apache.paimon.schema.SchemaChange;
 import org.apache.paimon.table.FileStoreTable;
 import org.apache.paimon.types.DataField;
 import org.apache.paimon.types.DataType;
-import org.apache.paimon.utils.BranchManager;
 import org.apache.paimon.utils.Preconditions;
 
 import lombok.extern.slf4j.Slf4j;
@@ -89,7 +88,7 @@ public class AlterPaimonTableSchemaEventHandler {
                 FileStoreTable table =
                         (FileStoreTable) paimonCatalog.getPaimonTable(paimonTablePath);
                 if (StringUtils.isNotEmpty(branch)
-                        && !BranchManager.DEFAULT_MAIN_BRANCH.equalsIgnoreCase(branch)) {
+                        && !Identifier.DEFAULT_MAIN_BRANCH.equalsIgnoreCase(branch)) {
                     table = table.switchToBranch(branch);
                 }
                 sinkPaimonTableSchema = table.schema();
@@ -168,7 +167,7 @@ public class AlterPaimonTableSchemaEventHandler {
 
     private Identifier toIdentifier() {
         if (StringUtils.isNotEmpty(branch)
-                && !BranchManager.DEFAULT_MAIN_BRANCH.equalsIgnoreCase(branch)) {
+                && !Identifier.DEFAULT_MAIN_BRANCH.equalsIgnoreCase(branch)) {
             return new Identifier(
                     paimonTablePath.getDatabaseName(), paimonTablePath.getTableName(), branch);
         }

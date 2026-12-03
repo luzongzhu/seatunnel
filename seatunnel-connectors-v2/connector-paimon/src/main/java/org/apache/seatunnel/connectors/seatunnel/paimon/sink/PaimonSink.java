@@ -47,6 +47,7 @@ import org.apache.seatunnel.connectors.seatunnel.paimon.sink.commit.PaimonAggreg
 import org.apache.seatunnel.connectors.seatunnel.paimon.sink.commit.PaimonCommitInfo;
 import org.apache.seatunnel.connectors.seatunnel.paimon.sink.state.PaimonSinkState;
 
+import org.apache.paimon.catalog.Identifier;
 import org.apache.paimon.table.FileStoreTable;
 import org.apache.paimon.table.Table;
 import org.apache.paimon.utils.BranchManager;
@@ -117,7 +118,7 @@ public class PaimonSink
                     throw new PaimonConnectorException(
                             PaimonConnectorErrorCode.BRANCH_NOT_EXISTS, branchName);
                 }
-                if (!branchManager.DEFAULT_MAIN_BRANCH.equalsIgnoreCase(branchName)) {
+                if (!Identifier.DEFAULT_MAIN_BRANCH.equalsIgnoreCase(branchName)) {
                     this.paimonTable = paimonTable.switchToBranch(branchName);
                     log.info("Switch to branch {}", branchName);
                 }

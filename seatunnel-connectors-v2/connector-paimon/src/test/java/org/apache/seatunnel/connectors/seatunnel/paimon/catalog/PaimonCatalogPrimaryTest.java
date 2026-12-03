@@ -34,6 +34,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import lombok.extern.slf4j.Slf4j;
 
@@ -49,14 +50,14 @@ public class PaimonCatalogPrimaryTest {
     private final String DATABASE_NAME = "default";
     private final String CATALOG_NAME = "paimon_catalog";
     private final String TABLE_NAME = "test_table";
-    private final String WAREHOUSE_PATH = "/tmp/paimon";
+    @TempDir private java.nio.file.Path temporaryFolder;
     private final Identifier identifier = Identifier.create(DATABASE_NAME, TABLE_NAME);
 
     @BeforeEach
     public void before()
             throws Catalog.DatabaseAlreadyExistException, Catalog.TableAlreadyExistException,
                     Catalog.DatabaseNotExistException {
-        CatalogContext catalogContext = CatalogContext.create(new Path(WAREHOUSE_PATH));
+        CatalogContext catalogContext = CatalogContext.create(new Path(temporaryFolder.toUri()));
         catalog = CatalogFactory.createCatalog(catalogContext);
         catalog.createDatabase(DATABASE_NAME, true);
 
@@ -68,7 +69,7 @@ public class PaimonCatalogPrimaryTest {
         catalog.createTable(identifier, schemaBuilder.build(), true);
 
         Map<String, Object> properties = new HashMap<>();
-        properties.put("warehouse", "/tmp/paimon");
+        properties.put("warehouse", temporaryFolder.toUri().toString());
         properties.put("plugin_name", "Paimon");
         properties.put("database", DATABASE_NAME);
         properties.put("table", TABLE_NAME);

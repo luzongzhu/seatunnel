@@ -49,6 +49,7 @@ import org.apache.seatunnel.connectors.seatunnel.paimon.sink.state.PaimonSinkSta
 import org.apache.seatunnel.connectors.seatunnel.paimon.utils.RowConverter;
 
 import org.apache.paimon.CoreOptions;
+import org.apache.paimon.catalog.Identifier;
 import org.apache.paimon.data.InternalRow;
 import org.apache.paimon.disk.IOManager;
 import org.apache.paimon.disk.IOManagerImpl;
@@ -168,7 +169,7 @@ public class PaimonSinkWriter
         // starting job. For tables with a large amount of data, there will be a significant loss in
         // performance. Moreover, initialization takes a long time. This mode is not supported at
         // this time.
-        if (BucketMode.CROSS_PARTITION == bucketMode) {
+        if (BucketMode.KEY_DYNAMIC == bucketMode) {
             throw new UnsupportedOperationException(
                     "Cross Partitions Upsert Dynamic Bucket Mode is not supported.");
         }
@@ -291,7 +292,7 @@ public class PaimonSinkWriter
                 throw new PaimonConnectorException(
                         PaimonConnectorErrorCode.BRANCH_NOT_EXISTS, branchName);
             }
-            if (!branchManager.DEFAULT_MAIN_BRANCH.equalsIgnoreCase(branchName)) {
+            if (!Identifier.DEFAULT_MAIN_BRANCH.equalsIgnoreCase(branchName)) {
                 this.paimonTable = this.paimonTable.switchToBranch(branchName);
                 log.info("Re-switched to branch {} after reopening table", branchName);
             }

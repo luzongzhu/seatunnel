@@ -5,6 +5,12 @@ You need to check this document before you upgrade to related version.
 
 ## dev
 
+### Paimon连接器：本分支升级为1.4.1
+
+Source/Sink的`paimon-bundle`与`paimon-s3-impl`从1.1.1同步升级为1.4.1，匹配平台Flink作业依赖。主分支常量、跨分区动态桶枚举和二进制写入API已适配；现有配置、普通动态桶、字段顺序与分支语义保留，未增加跨分区动态更新能力。内部提交元数据由Paimon新版本处理，不增加SeaTunnel自定义状态格式。Server和Worker必须替换同源完整Connector并排除重复Paimon实现；保留原镜像、检查点及目标元数据，在实际Catalog/文件系统中验收升级恢复。新版本写入后不能仅回退JAR就假定数据与状态可降级。
+
+保留2.3.13的普通时间戳向LTZ列写入兼容及禁止DDL跨时区语义变更的边界；原生OffsetDateTime仍按时间点读写，修复读取只保留毫秒而丢失微秒/纳秒的问题。已有数据不重写。S3外部lib设计与原打包规则不变，须结合现场完整依赖验收。
+
 ### Fluss连接器：客户端升级为1.0.0
 
 Source/Sink使用`org.apache.fluss:fluss-client:1.0.0`，替换旧`com.alibaba.fluss:fluss-client:0.7.0`。
