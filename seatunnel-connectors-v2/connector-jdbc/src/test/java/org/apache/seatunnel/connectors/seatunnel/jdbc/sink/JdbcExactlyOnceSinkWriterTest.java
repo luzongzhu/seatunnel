@@ -26,7 +26,9 @@ import org.apache.seatunnel.api.table.catalog.PrimaryKey;
 import org.apache.seatunnel.api.table.catalog.TableIdentifier;
 import org.apache.seatunnel.api.table.catalog.TablePath;
 import org.apache.seatunnel.api.table.catalog.TableSchema;
+import org.apache.seatunnel.api.table.schema.event.AlterTableAddColumnEvent;
 import org.apache.seatunnel.api.table.schema.event.RestoreTableSchemaEvent;
+import org.apache.seatunnel.api.table.schema.event.SchemaChangeEvent;
 import org.apache.seatunnel.api.table.type.BasicType;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.config.JdbcConnectionConfig;
@@ -48,14 +50,17 @@ import org.mockito.InOrder;
 
 import javax.transaction.xa.Xid;
 
+import java.io.IOException;
 import java.lang.reflect.Field;
 import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.DriverManager;
+import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
@@ -108,6 +113,8 @@ class JdbcExactlyOnceSinkWriterTest {
                         .build();
         context.writer.tableSchema = oldSchema;
         context.writer.prepareCommit(1L);
+        Xid checkpointXid = context.writer.snapshotState(1L).get(0).getXid();
+        clearInvocations(context.xaFacade);
         clearInvocations(context.outputFormat);
         context.writer.jdbcSinkConfig = config;
         context.writer.dialect = new SqliteDialect();
@@ -138,9 +145,155 @@ class JdbcExactlyOnceSinkWriterTest {
             resourceOrder.verify(context.outputFormat).flush();
             resourceOrder.verify(context.outputFormat).closeStatements();
             verify(context.outputFormat, never()).close();
+            verify(context.xaFacade, never()).endAndPrepare(any());
+            verify(context.xaFacade, never()).start(any());
+            Assertions.assertSame(checkpointXid, context.writer.snapshotState(1L).get(0).getXid());
         } finally {
             context.writer.close();
         }
+    }
+
+    @Test
+    void schemaChangeKeepsCheckpointXidUntilNextCheckpoint() throws Exception {
+        TestContext context = createWriter();
+        String url = "jdbc:sqlite:" + tempDir.resolve("xa-schema.db");
+        TableSchema schema = idSchema();
+        try (Connection connection = DriverManager.getConnection(url)) {
+            connection.createStatement().execute("CREATE TABLE users(id INTEGER PRIMARY KEY)");
+            configureSchema(context, url, schema);
+            context.writer.dialect =
+                    new SqliteDialect() {
+                        @Override
+                        public void applySchemaChange(
+                                Connection ddlConnection, TablePath path, SchemaChangeEvent event)
+                                throws SQLException {
+                            try (Statement statement = ddlConnection.createStatement()) {
+                                statement.execute("ALTER TABLE users ADD COLUMN name TEXT");
+                            }
+                        }
+                    };
+            context.writer.prepareCommit(1L);
+            Xid checkpointXid = context.writer.snapshotState(1L).get(0).getXid();
+            clearInvocations(context.xaFacade);
+            context.writer.applySchemaChange(
+                    new AlterTableAddColumnEvent(
+                            TableIdentifier.of("catalog", "main", "users"),
+                            PhysicalColumn.of("name", BasicType.STRING_TYPE, 100L, true, null, ""),
+                            false,
+                            "id"));
+            Assertions.assertEquals(
+                    List.of("id", "name"), List.of(context.writer.tableSchema.getFieldNames()));
+            Assertions.assertSame(checkpointXid, context.writer.snapshotState(1L).get(0).getXid());
+            verify(context.xaFacade, never()).endAndPrepare(any());
+            verify(context.xaFacade, never()).start(any());
+            context.writer.prepareCommit(2L);
+            Assertions.assertNotSame(
+                    checkpointXid, context.writer.snapshotState(2L).get(0).getXid());
+            verify(context.xaFacade).endAndPrepare(any());
+            context.writer.close();
+        }
+    }
+
+    @Test
+    void coldRestoreDefersXaConnectionUntilFirstWrite() throws Exception {
+        TestContext context = createWriter();
+        String url = "jdbc:sqlite:" + tempDir.resolve("xa-cold-restore.db");
+        try (Connection connection = DriverManager.getConnection(url)) {
+            connection.createStatement().execute("CREATE TABLE users(id INTEGER PRIMARY KEY)");
+            configureSchema(context, url, idSchema());
+            AtomicBoolean connected = new AtomicBoolean();
+            when(context.xaFacade.isOpen()).thenAnswer(call -> connected.get());
+            doAnswer(
+                            call -> {
+                                if (!connected.compareAndSet(false, true))
+                                    throw new IllegalStateException("already connected");
+                                return null;
+                            })
+                    .when(context.xaFacade)
+                    .open();
+            when(context.xaFacade.getOrEstablishConnection())
+                    .thenAnswer(
+                            call -> {
+                                if (!connected.get()) context.xaFacade.open();
+                                return connection;
+                            });
+            when(context.xaFacade.getConnection()).thenReturn(connection);
+            context.writer.connectionProvider = context.xaFacade;
+            context.writer.applySchemaChange(
+                    new RestoreTableSchemaEvent(
+                            CatalogTable.of(
+                                    TableIdentifier.of("catalog", "main", "users"),
+                                    idSchema(),
+                                    Map.of(),
+                                    List.of(),
+                                    "")));
+            verify(context.xaFacade, never()).open();
+            verify(context.xaFacade, never()).getOrEstablishConnection();
+            context.writer.write(new SeaTunnelRow(new Object[] {1}));
+            verify(context.xaFacade).open();
+            context.writer.prepareCommit(2L);
+            Assertions.assertNotNull(context.writer.snapshotState(2L).get(0).getXid());
+            context.writer.close();
+        }
+    }
+
+    @Test
+    void schemaChangeFlushFailureDoesNotPrepareOrChangeSchema() throws Exception {
+        TestContext context = createWriter();
+        configureSchema(context, "jdbc:sqlite:" + tempDir.resolve("xa-flush-fail.db"), idSchema());
+        context.writer.prepareCommit(1L);
+        Xid checkpointXid = context.writer.snapshotState(1L).get(0).getXid();
+        clearInvocations(context.xaFacade);
+        doThrow(new IOException("flush failed")).when(context.outputFormat).flush();
+        Assertions.assertThrows(
+                IOException.class,
+                () ->
+                        context.writer.applySchemaChange(
+                                new AlterTableAddColumnEvent(
+                                        TableIdentifier.of("catalog", "main", "users"),
+                                        PhysicalColumn.of(
+                                                "name",
+                                                BasicType.STRING_TYPE,
+                                                100L,
+                                                true,
+                                                null,
+                                                ""),
+                                        false,
+                                        "id")));
+        Assertions.assertEquals(List.of("id"), List.of(context.writer.tableSchema.getFieldNames()));
+        Assertions.assertSame(checkpointXid, context.writer.snapshotState(1L).get(0).getXid());
+        verify(context.xaFacade, never()).endAndPrepare(any());
+        verify(context.outputFormat, never()).closeStatements();
+    }
+
+    private static TableSchema idSchema() {
+        return TableSchema.builder()
+                .column(PhysicalColumn.of("id", BasicType.INT_TYPE, 10L, false, null, ""))
+                .primaryKey(PrimaryKey.of("pk", List.of("id")))
+                .build();
+    }
+
+    private void configureSchema(TestContext context, String url, TableSchema schema) {
+        context.writer.tableSchema = schema;
+        context.writer.jdbcSinkConfig =
+                JdbcSinkConfig.builder()
+                        .jdbcConnectionConfig(
+                                JdbcConnectionConfig.builder()
+                                        .url(url)
+                                        .driverName("org.sqlite.JDBC")
+                                        .build())
+                        .database("main")
+                        .table("users")
+                        .primaryKeys(List.of("id"))
+                        .primaryKeysFromSource(true)
+                        .enableUpsert(true)
+                        .isExactlyOnce(true)
+                        .build();
+        context.writer.dialect = new SqliteDialect();
+        context.writer.sinkTablePath = TablePath.of("main", "users");
+        context.writer.connectionProvider =
+                context.writer.dialect.getJdbcConnectionProvider(
+                        context.writer.jdbcSinkConfig.getJdbcConnectionConfig());
     }
 
     @Test

@@ -145,6 +145,24 @@ public class JdbcExactlyOnceSinkWriter extends AbstractJdbcSinkWriter<Void> {
     }
 
     @Override
+    protected void prepareForSchemaChange() throws IOException {
+        if (isOpen) {
+            // Schema事件没有提交信息接收方，不能在这里额外prepare并轮转XID。
+            outputFormat.checkFlushException();
+            outputFormat.flush();
+            outputFormat.checkFlushException();
+        }
+    }
+
+    @Override
+    protected void openOutputFormatAfterSchemaChange() throws IOException {
+        // 冷恢复只更新结构；首次write/检查点仍由tryOpen统一初始化XA连接和事务。
+        if (isOpen) {
+            outputFormat.open();
+        }
+    }
+
+    @Override
     public List<JdbcSinkState> snapshotState(long checkpointId) {
         checkState(prepareXid != null, "prepare xid must not be null");
         return Collections.singletonList(new JdbcSinkState(prepareXid));

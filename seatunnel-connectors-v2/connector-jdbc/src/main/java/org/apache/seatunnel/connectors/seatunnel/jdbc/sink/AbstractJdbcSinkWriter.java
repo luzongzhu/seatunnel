@@ -89,7 +89,7 @@ public abstract class AbstractJdbcSinkWriter<ResourceT>
             throws IOException {
         // 旧缓冲仍按旧列序和主键写出；切换运行时 Schema 前先完成该批次。
         if (!(event instanceof RestoreTableSchemaEvent) || isOpen) {
-            this.prepareCommit();
+            prepareForSchemaChange();
         }
         this.outputFormat.closeStatements();
         TableSchema previousSchema = tableSchema;
@@ -199,6 +199,16 @@ public abstract class AbstractJdbcSinkWriter<ResourceT>
                                 databaseTableSchema)
                         .commitOnFlush(commitOnFlush)
                         .build();
-        this.outputFormat.open();
+        openOutputFormatAfterSchemaChange();
+    }
+
+    /** 非XA保持原提交边界；XA仅刷新旧缓冲，事务由引擎检查点统一提交。 */
+    protected void prepareForSchemaChange() throws IOException {
+        prepareCommit();
+    }
+
+    /** 已初始化写入器立即刷新语句，冷恢复可由具体写入器延迟到连接初始化后打开。 */
+    protected void openOutputFormatAfterSchemaChange() throws IOException {
+        outputFormat.open();
     }
 }
